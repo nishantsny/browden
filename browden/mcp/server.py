@@ -485,7 +485,7 @@ async def insert_text(css_selector: str, value: str, id: str) -> dict:
     # The rules are read once; the session runs every gate and the typing in one
     # driver-lock hold (see docs/design/gate-atomicity.md).
     result = await session.insert_text(css_selector, value, id=id,
-                                       gate=write_text_gate(_access_rules_for(session)))
+                                       gate=write_text_gate(_access_rules_for(session), value))
     logger.info("Tool finished: insert_text")
     return result
 

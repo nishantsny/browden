@@ -64,6 +64,7 @@ ReadPolicy.
 import re
 from pathlib import Path
 
+from ...common.key_chord import ANY_KEY, KeyRefused, parse_key
 from ...mcp.validator.allowlist import WRITE_ACTIONS
 
 # Top-level sections that are not write actions, each checked by its own branch.
@@ -170,13 +171,20 @@ def _check_positive_int(value, where: str) -> None:
 
 
 def _check_keys(keys, where: str) -> None:
-    # A shape check only. Each entry is a key or chord (common.key_chord) or '*'
-    # for any; the press-key gate compares them in canonical form at action time,
-    # so a malformed entry here just never authorizes anything.
+    # Each entry must be a key or chord (common.key_chord) or '*' for any. A typo
+    # ('control+h', 'Esc', 'Return', 'Shift + End') would otherwise load fine and
+    # silently authorize nothing, so it fails the load, naming the entry.
     if not isinstance(keys, list) or not keys or not all(isinstance(x, str) and x for x in keys):
         raise ConfigError(
             f"{where}.keys: must be a non-empty list of key names or chords "
             f"(e.g. ['Enter', 'ArrowDown', 'Shift+ArrowRight'])")
+    for k in keys:
+        if k == ANY_KEY:
+            continue
+        try:
+            parse_key(k)
+        except KeyRefused as e:
+            raise ConfigError(f"{where}.keys: {k!r} is not a key or chord: {e}") from None
 
 
 def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: bool,

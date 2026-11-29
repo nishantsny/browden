@@ -47,6 +47,13 @@
   * Comments (Control+Alt+m, or Insert -> Comment): a box with a textarea
     labelled "Comment" and a role=button "Comment" adds a comment card whose
     .quote holds exactly the selected text.
+  * Embedded frames, as a real page carries widgets and add-ons:
+      #chat-frame    a visible iframe from ANOTHER ORIGIN (localhost, same port)
+      #chat-hidden   a zero-size iframe from that other origin
+      #help-frame    a visible same-origin iframe (/help) whose "Open chat"
+                     button navigates it to the other origin
+    The other origin's /widget holds a button and a contenteditable, so a test
+    can show nothing in it is ever read, clicked, typed into or key-pressed.
   * Screen-reader mirror (Control+Alt+z, like Docs' screen reader support):
     #a11y-mirror, a div role=textbox aria-label="Document text", holds the body
     text with <del>/<ins> for suggestions, kept current while it is on.
@@ -122,6 +129,11 @@
     <div id="keylog"></div>
   </div>
   <div id="sidebar" role="list" aria-label="Suggestions and comments"></div>
+  <div id="embeds">
+    <iframe id="chat-frame" class="chat-frame" title="Chat" style="width:220px;height:80px"></iframe>
+    <iframe id="chat-hidden" class="chat-hidden" title="Tracker" style="width:0;height:0;border:0"></iframe>
+    <iframe id="help-frame" class="help-frame" title="Help" src="/help" style="width:220px;height:80px"></iframe>
+  </div>
 </div>
 
 <script>
@@ -453,6 +465,12 @@
   tet.addEventListener("keydown", onKey);
   // Belt and braces: nothing typed ever stays in the event target itself.
   tet.addEventListener("input", () => { tet.textContent = ""; });
+
+  // The other origin: same server and port, reached as "localhost" when the
+  // page is on 127.0.0.1.
+  const otherOrigin = location.protocol + "//localhost:" + location.port;
+  $("chat-frame").src = otherOrigin + "/widget";
+  $("chat-hidden").src = otherOrigin + "/widget";
 
   render();
 })();

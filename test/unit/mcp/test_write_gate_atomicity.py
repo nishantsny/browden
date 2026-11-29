@@ -110,7 +110,7 @@ async def test_the_gate_judges_the_live_page_not_the_cached_snapshot():
 
 @pytest.mark.parametrize("write", [
     lambda s, rules: s.click("#go", id=TAB, gate=click_gate(rules)),
-    lambda s, rules: s.insert_text("#f", "2", id=TAB, gate=write_text_gate(rules)),
+    lambda s, rules: s.insert_text("#f", "2", id=TAB, gate=write_text_gate(rules, "2")),
     lambda s, rules: s.press_key("#go", "Enter", id=TAB, gate=press_key_gate(rules, "Enter")),
 ], ids=["click", "insert_text", "press_key"])
 async def test_a_write_through_the_session_makes_the_next_read_fetch_the_page_again(write):

@@ -305,6 +305,13 @@ def test_load_page_scoped_rules(tmp_path):
      "hidden_editor: must be true or false"),
     ('press-key:\n  x.com:\n    label: ".*"\n    keys: [Enter]\n    hidden_editor: 1\n',
      "hidden_editor: must be true or false"),
+    # keys: every entry must be a key or chord (or '*'), so a typo fails the load
+    ('press-key:\n  x.com:\n    - path: [".*"]\n      label: ".*"\n      keys: [Enter, Esc]\n',
+     r"keys: 'Esc' is not a key or chord"),
+    ('press-key:\n  x.com:\n    label: ".*"\n    keys: ["control+h"]\n',
+     r"keys: 'control\+h' is not a key or chord"),
+    ('press-key:\n  x.com:\n    label: ".*"\n    keys: ["Shift + End"]\n',
+     "is not a key or chord"),
     # hidden_frames: write-text / press-key only, a non-empty list of selectors
     ('click:\n  x.com:\n    - path: [".*"]\n      label: ".*"\n      hidden_frames: [iframe]\n',
      "unknown keys"),

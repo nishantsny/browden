@@ -23,13 +23,13 @@ DEFAULT_MAX_UPLOAD_BYTES = 1024 * 1024
 # The rule an `allow_all` set answers every write-action lookup with: any page,
 # any control, and — for press-key — any key or chord at all (the '*' wildcard):
 # character keys, editing keys, shortcuts, and Control/Meta+v, which pastes this
-# machine's clipboard into whatever page the profile has open — and any hidden
-# iframe may be entered (the '*' selector). The operator chose that for allow_all
+# machine's clipboard into whatever page the profile has open — any hidden
+# iframe may be entered (the '*' selector), and a hidden editor typed into. The operator chose that for allow_all
 # profiles; the element-integrity gates still apply.
 # Deliberately NOT a `"*"` read override: see BrowdenAccessRuleSet's `allow_all`.
 _ANY_PAGE_ANY_CONTROL = PageRule(patterns=(re.compile(".*"),), match_on="url",
                                  label=re.compile(".*"), keys=frozenset({ANY_KEY}),
-                                 hidden_frames=("*",))
+                                 hidden_editor=True, hidden_frames=("*",))
 
 
 def _merge_host_rules(base: "dict[str, list[PageRule]]",

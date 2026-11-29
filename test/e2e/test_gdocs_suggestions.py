@@ -17,6 +17,7 @@ refusal *and* that the page did not change. The page is served on
 ``127.0.0.1``, opted in for plain http by a read override; the run is local and
 offline.
 """
+import asyncio
 import json
 import os
 import sys
@@ -39,6 +40,15 @@ _NO_EDITOR_DOC_PATH = "/document/d/NOEDITOR/edit"
 _ANY_KEY_DOC_PATH = "/document/d/ANYKEY/edit"
 _PATHS = (_DOC_PATH, _OTHER_DOC_PATH, _NO_HOTKEY_DOC_PATH, _NO_EDITOR_DOC_PATH, _ANY_KEY_DOC_PATH)
 
+# Embedded frame documents. /widget is loaded from the OTHER origin (localhost);
+# /help is same-origin, and its button moves it to the other origin's /widget.
+_WIDGET = ("<button id='widget-btn' onclick=\"document.getElementById('widget-out').textContent"
+           "='SENT'\">Send</button><div id='widget-out'></div>"
+           "<div id='widget-box' contenteditable='true' aria-label='Message'>WIDGET</div>")
+_HELP = ("<div id='help-text'>HELP</div>"
+         "<button id='help-go' onclick=\"location.href=location.protocol+'//localhost:'"
+         "+location.port+'/widget'\">Open chat</button>")
+
 FIND = "published more than 80 journal papers and 200 conference papers, and hold 123 patents"
 REPLACE = "and hold over 100 patents"
 LAST_SENTENCE = " My scholarly work has received over 40,000 citations with an h-index of 93."
@@ -50,14 +60,16 @@ LETTERHEAD = "[Please insert professional letterhead and date of signature in MM
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in _PATHS:
+        body = {"/widget": _WIDGET.encode(), "/help": _HELP.encode()}.get(
+            self.path, _PAGE if self.path in _PATHS else None)
+        if body is None:
             self.send_response(404)
             self.end_headers()
             return
         self.send_response(200)
         self.send_header("Content-Type", "text/html; charset=utf-8")
         self.end_headers()
-        self.wfile.write(_PAGE)
+        self.wfile.write(body)
 
     def log_message(self, *args):  # keep the test output quiet
         pass
@@ -84,11 +96,19 @@ read:
   enabled: true
   tranco: {{enabled: false}}
   website_overrides:
-    127.0.0.1: ['^/document/d/.*']
+    127.0.0.1: ['^/document/d/.*', '^/help$']
+    localhost: ['^/widget$']
 click:
   127.0.0.1:
     - path: [{_DOC}]
       label: '(?i)(edit|insert|editing|suggesting|undo|find and replace|replace|reply|comment)'
+    - path: ['^/help$']
+      label: '(?i)open chat'
+  # Everything in the other origin's widget is allow-listed too: if it were
+  # ever entered, these rules would let it act. It must never be entered.
+  localhost:
+    - path: ['^/widget$']
+      label: '.*'
 write-text:
   127.0.0.1:
     - path: [{_DOC}]
@@ -99,13 +119,19 @@ write-text:
       hidden_editor: true
     - path: ['^/document/d/NOEDITOR(/.*)?$']
       label: '(?i)document content'
+  localhost:
+    - path: ['^/widget$']
+      label: '.*'
+      hidden_editor: true
 press-key:
   127.0.0.1:
     # The hidden text-event target: caret movement, selection, editing, shortcuts.
     - path: [{_DOC}]
       label: '(?i)document content'
       hidden_editor: true
-      hidden_frames: ['iframe.docs-texteventtarget-iframe']
+      # iframe.chat-hidden is named too, so only the cross-origin rule keeps
+      # the agent out of that hidden embed.
+      hidden_frames: ['iframe.docs-texteventtarget-iframe', 'iframe.chat-hidden']
       keys: ['Control+Home', 'Control+End', 'ArrowRight', 'Control+Shift+ArrowLeft',
              'Shift+ArrowLeft', 'Backspace', 'Enter', 'Control+h', 'Control+Alt+m',
              'Control+Alt+z']
@@ -136,7 +162,15 @@ press-key:
       hidden_editor: true
       hidden_frames: ['iframe.docs-texteventtarget-iframe']
       keys: ['*']
+  localhost:
+    - path: ['^/widget$']
+      label: '.*'
+      keys: ['*']
 """
+
+
+def _yolo_dir(tmp_path):
+    return (tmp_path / "yolo-profile").resolve()
 
 
 @pytest.fixture
@@ -145,7 +179,16 @@ def server(tmp_path):
     from mcp_harness import McpServerHarness
 
     allowlist = tmp_path / "allowlist.yaml"
-    allowlist.write_text(_ALLOWLIST)
+    # An allow_all scratch profile that may read both origins.
+    allowlist.write_text(_ALLOWLIST + (
+        "profiles:\n"
+        f"  {_yolo_dir(tmp_path)}:\n"
+        "    allow_all: true\n"
+        "    read:\n"
+        "      tranco: {enabled: false}\n"
+        "      website_overrides:\n"
+        "        127.0.0.1: ['.*']\n"
+        "        localhost: ['.*']\n"))
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     harness = McpServerHarness(cache_dir, allowlist_path=allowlist)
@@ -234,8 +277,9 @@ class Doc:
         await self.out_of_editor()
 
 
-async def _open(mcp, tmp_path, url: str) -> Doc:
-    res = await mcp.call_tool("new_blank_tab", {"profile_dir": str((tmp_path / "profile").resolve())})
+async def _open(mcp, tmp_path, url: str, *, profile_dir=None) -> Doc:
+    profile_dir = profile_dir or (tmp_path / "profile").resolve()
+    res = await mcp.call_tool("new_blank_tab", {"profile_dir": str(profile_dir)})
     tab = json.loads(res.content[0].text)["id"]
     await _ok(mcp, "navigate", {"url": url, "id": tab})
     return Doc(mcp, tab)
@@ -539,3 +583,89 @@ async def test_rules_for_one_document_do_not_reach_another(server, mcp_client_se
                           {"css_selector": "iframe.docs-texteventtarget-iframe", "id": doc.tab})
         assert "not visible" in out, out
         assert await doc.texts("#keylog span") == []
+
+
+# -- cross-domain embedded frames: ignored, in every profile ---------------------
+
+async def _assert_cross_domain_ignored(doc: Doc, frame: str) -> None:
+    """``frame`` is refused as cross-domain, and nothing in it is reachable."""
+    out = await _call(doc.mcp, "switch_to_frame", {"css_selector": frame, "id": doc.tab})
+    assert "cross-domain frame ignored" in out, out
+    # Still at the top document: its own content reads, the widget's doesn't.
+    assert await doc.text("#docs-toolbar-mode-switcher") in ("Editing", "Suggesting")
+    res = await _ok(doc.mcp, "query_selector", {"css_selector": "#widget-btn", "id": doc.tab})
+    assert res["found"] is False
+    # Nothing inside it can be clicked, typed into or key-pressed from here.
+    assert "no element matches" in await doc.click("#widget-btn")
+    assert "no element matches" in await doc.type("#widget-box", "x")
+    assert "no element matches" in await doc.key("#widget-box", "Enter")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame", ["#chat-frame", "#chat-hidden"])
+async def test_a_cross_domain_embed_is_ignored(server, mcp_client_session, site, tmp_path, frame):
+    # #chat-frame is visible; #chat-hidden is zero-size and named in this
+    # page's hidden_frames. The other origin is readable and fully allow-listed,
+    # so only the cross-domain rule keeps the agent out.
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        await _assert_cross_domain_ignored(doc, frame)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("frame", ["#chat-frame", "#chat-hidden"])
+async def test_allow_all_ignores_a_cross_domain_embed_too(
+        server, mcp_client_session, site, tmp_path, frame):
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH, profile_dir=_yolo_dir(tmp_path))
+        await _assert_cross_domain_ignored(doc, frame)
+
+
+@pytest.mark.asyncio
+async def test_allow_all_still_drives_the_same_origin_text_event_frame(
+        server, mcp_client_session, site, tmp_path):
+    # The Docs typing frame is a script-written about:blank frame: the page's
+    # own origin, so allow_all enters it (and types) like any profile with the opt-in.
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH, profile_dir=_yolo_dir(tmp_path))
+        await doc.editor_keys("Control+Home")
+        await doc.editor_type("Z")
+        assert (await doc.text("#doc-body")).startswith("ZHer mentors")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("yolo", [False, True])
+async def test_a_frame_that_moves_cross_domain_after_entry_is_refused(
+        server, mcp_client_session, site, tmp_path, yolo):
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH,
+                          profile_dir=_yolo_dir(tmp_path) if yolo else None)
+        await _ok(mcp, "switch_to_frame", {"css_selector": "#help-frame", "id": doc.tab})
+        assert await doc.text("#help-text") == "HELP"
+        _ok_click(await doc.click("#help-go"))          # the frame moves to the other origin
+        await asyncio.sleep(2)
+
+        # The next action inside it is refused, and the tab is back at its top.
+        out = await doc.click("#widget-btn")
+        assert "clicked" not in out and "gone or has changed" in out, out
+        assert await doc.text("#docs-toolbar-mode-switcher") == "Editing"
+        res = await _ok(mcp, "query_selector", {"css_selector": "#widget-out", "id": doc.tab})
+        assert res["found"] is False
+
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value", ["\ue009v", "x\ue007"])
+async def test_insert_text_with_webdriver_special_code_points_is_refused(
+        server, mcp_client_session, site, tmp_path, value):
+    # U+E009 is Control (so "\ue009v" would paste), U+E007 is Enter: no rule
+    # lists those keys, so the text is refused before anything is typed.
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        _ok_click(await doc.click("#docs-edit-menu"))
+        _ok_click(await doc.click("#menu-find-replace"))
+        out = await doc.type("#fr-find", value)
+        assert "special-key code point" in out, out
+        res = await _ok(mcp, "query_selector", {"css_selector": "#fr-find", "id": doc.tab})
+        assert res["element"]["attributes"].get("value", "") == ""
+        assert await doc.text("#fr-status") == ""

@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ...common.key_chord import KeyRefused, parse_key, rule_lists_key
+from ...common.key_chord import KeyRefused, parse_key, rule_lists_key, webdriver_special_chars
 from .access_rule_set import BrowdenAccessRuleSet
 from .allowlist import PageRule
 from .errors import ValidationError
@@ -548,15 +548,37 @@ class EditorGate(WriteGate):
     control: AdmittedControl = field(default_factory=AdmittedControl)
 
 
-def write_text_gate(access_rules: BrowdenAccessRuleSet) -> EditorGate:
-    """The ``insert_text`` gates, bound to ``access_rules``."""
+def check_typed_value(value: str) -> None:
+    """Refuse text carrying a WebDriver special-key code point (U+E000–U+E05D).
+
+    The driver types ``value`` character by character and presses each of those
+    as a key — U+E009 is Control, U+E007 is Enter — so a value could otherwise
+    send chords, Enter or paste (Control+v) that no press-key rule lists, into any
+    field a write-text rule admits.
+    """
+    bad = webdriver_special_chars(value)
+    if bad:
+        raise ValidationError(
+            f"text contains WebDriver special-key code point(s) {', '.join(dict.fromkeys(bad))}, "
+            f"which the driver would press as keys — refusing to insert text "
+            f"(send keys with press_key)")
+
+
+def write_text_gate(access_rules: BrowdenAccessRuleSet, value: str = "") -> EditorGate:
+    """The ``insert_text`` gates for ``value``, bound to ``access_rules``.
+
+    ``value`` is judged before the DOM is read (:func:`check_typed_value`).
+    """
     control = AdmittedControl()
+
+    def check_page(url: str) -> None:
+        check_action_host(access_rules, "write-text", url)
+        check_typed_value(value)
 
     def check_element(url: str, css_selector: str, found: dict) -> None:
         control.hidden = _admit_write_text_target(access_rules, url, css_selector, found)
 
-    return EditorGate(check_page=lambda url: check_action_host(access_rules, "write-text", url),
-                      check_element=check_element, control=control)
+    return EditorGate(check_page=check_page, check_element=check_element, control=control)
 
 
 def press_key_gate(access_rules: BrowdenAccessRuleSet, key: str) -> EditorGate:

@@ -7,6 +7,7 @@ import pytest
 
 from browden.common.key_chord import (
     ANY_KEY,
+    webdriver_special_chars,
     CONTROL_KEYS,
     NAMED_KEYS,
     KeyRefused,
@@ -33,7 +34,10 @@ def test_control_keys_are_a_subset_of_named_keys():
     ("Alt+Control+m", "Control+Alt+m"),
     ("Control+Alt+z", "Control+Alt+z"),
     ("Control+Home", "Control+Home"),
-    ("Control+H", "Control+H"),           # the base is kept exactly: H is not h
+    ("Control+H", "Control+Shift+h"),     # what the driver sends for H under a modifier
+    ("Shift+A", "Shift+a"),
+    ("Alt+Meta+Z", "Alt+Shift+Meta+z"),
+    ("A", "A"),                           # a lone uppercase letter is typing: kept
     ("Control+v", "Control+v"),           # paste parses; whether it is sent is a rule's call
     ("Shift+a", "Shift+a"),
     ("Control++", "Control++"),           # the "+" key under Control
@@ -56,7 +60,8 @@ def test_is_character(key, character):
 @pytest.mark.parametrize("key", [
     "", "Control+", "+End", "Shift+++End", "Control+Control+h", "Ctrl+h", "control+h",
     "Shift", "Control+Shift",   # no base key
-    "Control+hh", "Enterr", "F13",
+    "Control+hh", "Enterr", "F13", "Esc", "Return", "Shift + End",
+    "\ue007", "Control+\ue009",           # WebDriver special-key code points
 ])
 def test_malformed_keys_are_refused(key):
     with pytest.raises(KeyRefused):
@@ -78,3 +83,14 @@ def test_rule_lists_key_is_exact_or_wildcard():
     anything = frozenset({ANY_KEY})
     for key in ("a", "Control+v", "F5", "Shift+Control+End"):
         assert rule_lists_key(anything, parse_key(key)), key
+
+
+
+def test_control_h_and_control_shift_h_spellings_meet():
+    assert parse_key("Control+H").canonical == parse_key("Shift+Control+h").canonical
+
+
+def test_webdriver_special_chars_are_found_in_text():
+    assert webdriver_special_chars("plain text, é, ✓") == []
+    assert webdriver_special_chars("a\ue009v\ue007") == ["U+E009", "U+E007"]
+    assert webdriver_special_chars("\ue05d\ue05e") == ["U+E05D"]   # the range ends at U+E05D

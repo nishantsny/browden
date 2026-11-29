@@ -407,6 +407,12 @@ a substitute for — the third:
    lets `press_key` type text, which bypasses `write-text`'s label gate, and
    `Control+v` / `Meta+v` (or `'*'`) pastes this machine's clipboard into the
    page. An `allow_all` profile authorizes every key press, paste included.
+   Every `keys` entry must be a key or chord (W3C names such as `Escape`,
+   `Enter`, `Control+h`, `Shift+End`) or `'*'`; anything else fails the config
+   load, so a typo never silently grants nothing. An uppercase letter under a
+   modifier means the letter plus Shift (`Control+H` = `Control+Shift+h`).
+   `insert_text` refuses text carrying a WebDriver special-key code point
+   (U+E000–U+E05D), which the driver would press as a key.
 
    A rich editor that paints its own surface takes input in an editing host it
    keeps out of sight — Google Docs types into a zero-size `contenteditable`

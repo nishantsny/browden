@@ -24,9 +24,16 @@ opens two things an operator must weigh before listing them:
   content no gate has seen, possibly a password — and send it to the website.
 
 The canonical form orders the modifiers ``Control``, ``Alt``, ``Shift``,
-``Meta`` and keeps the base exactly as written (``Control+H`` and ``Control+h``
-are different keys), so ``Shift+Control+End`` and ``Control+Shift+End`` are one
-key. Rules are compared in canonical form.
+``Meta``, so ``Shift+Control+End`` and ``Control+Shift+End`` are one key. An
+uppercase letter under any modifier is the lowercase letter plus ``Shift`` —
+which is what the driver actually sends — so ``Control+H`` *is*
+``Control+Shift+h``, and a rule listing either authorizes both. A lone ``A``
+stays ``A`` (it is typing, not a shortcut). Rules are compared in canonical form.
+
+A WebDriver special-key code point (U+E000–U+E05D: the driver reads U+E009 as
+Control, U+E007 as Enter, …) is never a "character" here: it would send a key
+other than the one written. :func:`webdriver_special_chars` finds them in text,
+so ``insert_text`` can refuse a value carrying them.
 """
 from dataclasses import dataclass
 
@@ -48,6 +55,21 @@ MODIFIERS = ("Control", "Alt", "Shift", "Meta")
 
 # The rule `keys` entry that matches any key or chord.
 ANY_KEY = "*"
+
+# WebDriver's "normalized key" code points (W3C WebDriver, Keyboard actions):
+# element-send-keys and key actions read these as special keys, not characters.
+_WEBDRIVER_SPECIAL = range(0xE000, 0xE05E)
+
+
+def webdriver_special_chars(text: str) -> "list[str]":
+    """The WebDriver special-key code points in ``text``, as ``U+XXXX`` strings.
+
+    Text handed to the driver is typed character by character, and each of these
+    is pressed as a special key instead: U+E009 is Control, so "\ue009v" in a
+    value would paste this machine's clipboard; U+E007 is Enter. They have no
+    business in text an agent types.
+    """
+    return [f"U+{ord(ch):04X}" for ch in text if ord(ch) in _WEBDRIVER_SPECIAL]
 
 
 @dataclass(frozen=True)
@@ -94,8 +116,16 @@ def parse_key(key: str) -> KeyChord:
     if base not in NAMED_KEYS and len(base) != 1:
         raise KeyRefused(
             f"{base!r} in {key!r} is neither a single character nor a known key name "
-            f"({', '.join(sorted(NAMED_KEYS))})")
+            f"({', '.join(sorted(NAMED_KEYS))}) — write chords like 'Control+h', "
+            f"'Shift+End', 'Escape', 'Enter'")
+    if webdriver_special_chars(base):
+        raise KeyRefused(
+            f"{key!r} uses a WebDriver special-key code point "
+            f"({webdriver_special_chars(base)[0]}); name the key instead (e.g. 'Enter')")
     held = frozenset(mods)
+    if len(base) == 1 and held and base.isupper() and base.lower() != base:
+        # What the driver sends for an uppercase letter under a modifier.
+        base, held = base.lower(), held | {"Shift"}
     return KeyChord(modifiers=tuple(m for m in MODIFIERS if m in held), base=base)
 
 

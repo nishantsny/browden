@@ -9,7 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from ...common import secret_portal
-from ...common.key_chord import KeyRefused, parse_key
+from ...common.key_chord import KeyRefused, parse_key, webdriver_special_chars
 from ...common.logger import logger
 from . import cdp
 from ...common.origin import url_origin
@@ -1118,12 +1118,18 @@ class SeleniumChromeBackend(WebNavigatorBackend):
 
     def insert_text_target(self, ref, value: str, *, hidden: bool = False) -> dict:
         drv = self._drv()
+        if webdriver_special_chars(value):
+            # The gate refuses these; the primitive is defence in depth.
+            raise ValueError("text contains WebDriver special-key code points")
         el = self._vet(ref, require_displayed=not hidden)
-        if hidden:
-            # An editor's text-event target: type at the editor's own caret. No
-            # clear() — the editor consumes what lands here, and clearing it is
-            # an edit of its own the editor may act on.
-            self._type_into_focused(drv, el, [value])
+        if hidden and not self._displayed(el):
+            # An editor's hidden text-event target: type at the editor's own
+            # caret. No clear() — the editor consumes what lands here, and
+            # clearing it is an edit of its own the editor may act on. A
+            # displayed field takes the ordinary path below even under the
+            # hidden-editor opt-in.
+            for ch in value:
+                self._type_into_focused(drv, el, [ch])
             return {"inserted": True, "value": value, "url": drv.current_url, "title": drv.title}
         try:
             el.clear()
@@ -1177,16 +1183,46 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         }
 
     @staticmethod
-    def _type_into_focused(drv, el, sequence: "list[str]") -> None:
+    def _displayed(el) -> bool:
+        try:
+            return el.is_displayed()
+        except StaleElementReferenceException:
+            raise ValueError("target element left the page before it could be acted on") from None
+
+    # Focus `el`, then report whether the document's focus is on it (or on an
+    # editing host inside it). A focus/focusin handler runs inside focus(), so a
+    # page that moves focus away has done so by the time this returns.
+    _FOCUS_AND_CHECK_JS = """
+        const el = arguments[0];
+        if (document.activeElement !== el) el.focus();
+        const a = document.activeElement;
+        return a === el || (a !== null && el.contains(a));
+    """
+
+    @classmethod
+    def _type_into_focused(cls, drv, el, sequence: "list[str]") -> None:
         """Focus ``el`` by reference, then send ``sequence`` to the focused element.
 
         For a hidden editor the gate admitted. Element-send-keys would refuse a
         zero-size target as not interactable, so the keys go to the active
-        element instead, which the focus() just made ``el``; a modifier in the
-        sequence is held from where it appears to the end and then released, as
-        with element-send-keys.
+        element instead — and are sent only after checking that the active
+        element still IS ``el`` (or inside it). A page's focus handler could
+        otherwise move focus to an element no gate judged (another field, another
+        frame), and the text, the chord or a paste would land there. Callers send
+        text one character per call, so a page that moves focus mid-typing stops
+        the typing at the next character. A modifier in the sequence is held from
+        where it appears to the end and then released, as with element-send-keys.
         """
-        drv.execute_script("arguments[0].focus();", el)
+        # A window without OS focus (headless, or a headed Chrome behind another
+        # window) defers focus events until the first key arrives — so a page's
+        # focus handler would run AFTER the check below, and the key would follow
+        # it to wherever it moved focus. Focus emulation makes the page behave as
+        # focused, so those handlers run inside focus(), before the check.
+        drv.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        if not drv.execute_script(cls._FOCUS_AND_CHECK_JS, el):
+            raise ValueError(
+                "focus moved off the target element when it was focused — refusing to "
+                "send keys to an element the gate did not judge")
         held = [k for k in sequence if k in _SELENIUM_MODIFIERS.values()]
         chain = ActionChains(drv)
         for k in sequence:
@@ -1204,7 +1240,7 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         el = self._vet(ref, require_displayed=not hidden)
         # The gate only lets well-formed keys through; anything else is a bug.
         sequence = _selenium_key_sequence(key)
-        if hidden:
+        if hidden and not self._displayed(el):
             self._type_into_focused(drv, el, sequence)
             _wait_for_title(drv)
             return {"pressed": True, "key": key, "url_before": url_before,

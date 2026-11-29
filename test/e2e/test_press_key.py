@@ -14,7 +14,7 @@ import urllib.parse
 import pytest
 
 from browden.mcp.session_management.browser_session_manager import BrowserSessionManager
-from gates import OPEN_GATE, OPEN_READ_GATE
+from gates import OPEN_GATE, OPEN_READ_GATE, open_hidden_editor_gate
 
 HTML = """<html><body>
   <div id="picked"></div>
@@ -143,3 +143,56 @@ async def test_the_backend_refuses_malformed_keys_too(session, key):
     page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
     with pytest.raises(ValueError, match="unsupported key"):
         await session.press_key("#r1", key, id=page["id"], gate=OPEN_GATE)
+
+
+
+# A zero-size editor whose focus handler hands focus to another field — the
+# hidden-editor path must not type into the field no gate judged.
+TRAP_HTML = """<html><body>
+  <input id="trap" type="text">
+  <div id="trapped"></div>
+  <div id="seen"></div>
+  <div id="ed" contenteditable="true" style="width:0;height:0;overflow:hidden"></div>
+  <div id="ok" contenteditable="true" style="width:0;height:0;overflow:hidden"></div>
+  <script>
+    const trap = document.getElementById('trap');
+    // Whatever reaches the trap field is recorded where a read can see it.
+    trap.addEventListener('keydown', e => {
+      document.getElementById('trapped').textContent += '[' + e.key + ']';
+    });
+    trap.addEventListener('input', () => {
+      document.getElementById('trapped').textContent += '(' + trap.value + ')';
+    });
+    document.getElementById('ed').addEventListener('focus', () => trap.focus());
+    document.getElementById('ok').addEventListener('keydown', e => {
+      document.getElementById('seen').textContent += e.key;
+      e.preventDefault();
+    });
+  </script>
+</body></html>"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["insert_text", "press_key"])
+async def test_a_hidden_editor_whose_focus_moves_elsewhere_gets_nothing(session, action):
+    blank = await session.new_blank_tab(max_tabs=10)
+    page = await session.navigate("data:text/html," + urllib.parse.quote(TRAP_HTML),
+                                  id=blank["id"], gate=OPEN_READ_GATE)
+    with pytest.raises(ValueError, match="focus moved off the target element"):
+        if action == "insert_text":
+            await session.insert_text("#ed", "secret", id=page["id"], gate=open_hidden_editor_gate())
+        else:
+            await session.press_key("#ed", "Control+v", id=page["id"], gate=open_hidden_editor_gate())
+    trapped = await session.query_selector("#trapped", id=page["id"], gate=OPEN_READ_GATE)
+    assert trapped["element"]["text"] == ""     # not one key reached the trap field
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_editor_that_keeps_focus_receives_the_text(session):
+    blank = await session.new_blank_tab(max_tabs=10)
+    page = await session.navigate("data:text/html," + urllib.parse.quote(TRAP_HTML),
+                                  id=blank["id"], gate=OPEN_READ_GATE)
+    await session.insert_text("#ok", "hi", id=page["id"], gate=open_hidden_editor_gate())
+    await session.press_key("#ok", "Enter", id=page["id"], gate=open_hidden_editor_gate())
+    echo = await session.query_selector("#seen", id=page["id"], gate=OPEN_READ_GATE)
+    assert echo["element"]["text"] == "hiEnter"

@@ -7,6 +7,22 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **A press-key `keys` entry that is not a key now fails the config load**,
+  naming the entry. Before, `'Esc'`, `'Return'`, `'control+h'` or
+  `'Shift + End'` loaded fine and silently authorized nothing. Write W3C key
+  names and `Mod+Key` chords (`'Escape'`, `'Enter'`, `'Control+h'`,
+  `'Shift+End'`) or `'*'`. Hot reload keeps the last valid config if a save
+  fails this check.
+- **An uppercase letter under a modifier is the lowercase letter plus Shift.**
+  `Control+H` and `Control+Shift+h` are one key, matching what the driver sends.
+- **`insert_text` refuses text containing a WebDriver special-key code point**
+  (U+E000–U+E05D), naming it. The driver presses those as keys (U+E009 is
+  Control, U+E007 is Enter), so a value like `"\ue009v"` would have pasted the
+  host clipboard, or submitted a form, in any field a write-text rule admits,
+  without any press-key rule. This predates this release; it matters now that
+  keys are rule-gated. `press_key` refuses those code points as a key too.
+
 ### Added
 - **Enough of the Google Docs editor to post suggested edits, inserts, comments
   and replies: `click` reaches ARIA menu entries, `press_key` sends any key or
@@ -53,6 +69,16 @@ All notable changes to browden are documented here. The format follows
     disabled and readonly hosts still refuse. `insert_text` types into such a
     target at the editor's caret without clearing it first. A visible
     `contenteditable` also counts as focusable for `press_key`.
+  - On the hidden-editor path, keys go to the browser's focused element, so
+    browden first checks that focus is really on the admitted element (or
+    inside it) and refuses otherwise. A page whose focus handler hands focus to
+    another field gets nothing. Text is sent one character at a time, so typing
+    stops if focus moves away mid-way. On this path browden turns on CDP focus
+    emulation for the page (`document.hasFocus()` then reports true). Without
+    it, a window lacking OS focus defers focus events until the first key
+    arrives, which would let a page's handler move focus after the check. A *displayed* `contenteditable` takes the
+    ordinary path even under `hidden_editor: true`.
+  - `allow_all` also admits hidden editors, consistent with its every-key grant.
   - `hidden_frames: [<css selector>, …]` on a `write-text` or `press-key` page
     rule lets `switch_to_frame` enter a hidden or zero-size iframe, on that
     rule's pages, that matches one of the selectors. Docs' text-event frame is

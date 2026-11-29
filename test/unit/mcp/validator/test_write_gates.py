@@ -1195,3 +1195,32 @@ def test_an_accept_admission_refused_for_a_peer_is_not_saved_by_the_cap(allowed)
     with pytest.raises(ValidationError, match="not a file input"):
         _run_tiktok_gate(rules, _sparse(allowed[0] / "small.mp4", 10),
                          _on_page(_tiktok_input(), _tiktok_input()))
+
+
+
+# -- insert_text values: no WebDriver special-key code points -----------------
+
+@pytest.mark.parametrize("value", ["\ue009v", "submit\ue007", "\ue003"])
+def test_insert_text_refuses_webdriver_special_code_points(value):
+    from browden.mcp.validator import write_text_gate
+    with pytest.raises(ValidationError, match="special-key code point"):
+        write_text_gate(_RULES, value).check_page(AMAZON)
+
+
+def test_insert_text_refuses_them_even_under_allow_all():
+    from browden.mcp.validator import write_text_gate
+    with pytest.raises(ValidationError, match="U\\+E009"):
+        write_text_gate(_SCRATCH, "\ue009v").check_page("https://unlisted.test/form")
+
+
+def test_insert_text_admits_ordinary_unicode():
+    from browden.mcp.validator import write_text_gate
+    write_text_gate(_RULES, "héllo ✓ 你好").check_page(AMAZON)   # no raise
+
+
+def test_allow_all_admits_a_hidden_editor():
+    node = {"tag": "div", "id": None, "classes": [],
+            "attributes": {"contenteditable": "true", "aria-hidden": "true"}, "text": ""}
+    url = "https://unlisted.test/doc"
+    assert validate_write_text_target(_SCRATCH, url, "#tet", _found(node)) is True
+    assert validate_press_key_target(_SCRATCH, url, "#tet", _found(node), "Control+v") is True

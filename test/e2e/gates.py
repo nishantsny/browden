@@ -8,7 +8,8 @@ session is handed a gate that admits everything.
 """
 from pathlib import Path
 
-from browden.mcp.validator import AdmittedFile, FrameGate, ReadGate, UploadFileGate, WriteGate
+from browden.mcp.validator import (AdmittedControl, AdmittedFile, EditorGate, FrameGate, ReadGate,
+                                   UploadFileGate, WriteGate)
 
 OPEN_GATE = WriteGate(check_page=lambda url: None,
                       check_element=lambda url, css_selector, found: None)
@@ -38,3 +39,16 @@ def open_upload_gate(file_path) -> UploadFileGate:
 # tests pin what the session and backend do when a frame move is admitted.
 OPEN_FRAME_GATE = FrameGate(check_page=lambda url: None, check_src=lambda src: None,
                             check_landed=lambda top_url, frame_url: None)
+
+
+
+def open_hidden_editor_gate() -> EditorGate:
+    """An ``insert_text`` / ``press_key`` gate that admits its target as a hidden editor.
+
+    What a rule with ``hidden_editor: true`` decides; for the tests of what the
+    backend then does on that path (the real gate is unit-tested).
+    """
+    control = AdmittedControl()
+    control.hidden = True
+    return EditorGate(check_page=lambda url: None,
+                      check_element=lambda url, css_selector, found: None, control=control)
