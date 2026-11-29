@@ -168,3 +168,85 @@ def test_for_idref_wins_over_a_wrapped_control():
             '<label for="outer">Pick <input type="text" id="inner"></label></div>')
     node = element_to_node(BeautifulSoup(html, "html.parser").find("label"))
     assert node["labeled_control"]["attributes"]["type"] == "checkbox"
+
+
+# -- a label labels ONE control, and field_label is an authorization input ----
+#
+# field_label is what a write-text rule's `label` regex is matched against, so a
+# field that reads as carrying a label it does not carry is a field the operator
+# never authorized. The page writes the HTML, so these are all attacker-shaped.
+
+def _inputs(html):
+    return BeautifulSoup(html, "html.parser").find_all("input")
+
+
+def test_a_second_field_inside_the_same_label_gets_no_label():
+    # A wrapping <label> labels its FIRST labelable descendant. Before, the
+    # second field inherited "Search", so `label: '^Search$'` authorized typing
+    # into whatever else the page tucked inside that label.
+    first, second = _inputs('<label>Search '
+                            '<input type="text" name="q">'
+                            '<input type="text" name="wire_to"></label>')
+    assert element_to_node(first)["field_label"] == "Search"
+    assert "field_label" not in element_to_node(second)
+
+
+def test_only_the_first_element_with_a_duplicated_id_answers_to_the_label():
+    # for= names the first element in the document with that id. Browsers label
+    # only that one; both used to come back carrying "Donation amount".
+    first, second = _inputs('<form><input id="amount" type="text">'
+                            '<label for="amount">Donation amount</label>'
+                            '<input id="amount" type="text" name="wire_to"></form>')
+    assert element_to_node(first)["field_label"] == "Donation amount"
+    assert "field_label" not in element_to_node(second)
+
+
+def test_a_hidden_input_first_in_a_label_does_not_take_the_label():
+    # input[type=hidden] is not labelable, so it is not the label's control and
+    # does not shield the real field from being labelled either.
+    hidden, real = _inputs('<label>Agree to the terms '
+                           '<input type="hidden" name="csrf" value="x">'
+                           '<input type="checkbox" name="optin"></label>')
+    assert "field_label" not in element_to_node(hidden)
+    assert element_to_node(real)["field_label"] == "Agree to the terms"
+
+
+def test_a_for_pointing_at_an_unlabelable_element_labels_nothing():
+    # The first element with id="pay" is a <div>, so the label labels nothing —
+    # and does not slide onto the input that shares the id.
+    inp = BeautifulSoup('<div><div id="pay">Pay</div><label for="pay">Confirm payment</label>'
+                        '<input id="pay" type="text"></div>', "html.parser").find("input")
+    assert "field_label" not in element_to_node(inp)
+
+
+def test_a_wrapping_label_with_a_for_attribute_does_not_label_what_it_wraps():
+    # for= is final when present: a label whose for names nothing labels nothing,
+    # rather than falling back to the control it happens to wrap.
+    inp = BeautifulSoup('<label for="ghost">Subscribe <input type="text" name="card">'
+                        '</label>', "html.parser").find("input")
+    assert "field_label" not in element_to_node(inp)
+
+
+def test_a_nested_label_labels_its_own_field_and_not_the_outer_one():
+    inner, outer_field = _inputs('<label>Outer <span><label>Inner '
+                                 '<input type="text" name="a"></label></span>'
+                                 '<input type="text" name="b"></label>')
+    assert element_to_node(inner)["field_label"] == "Inner"
+    assert "field_label" not in element_to_node(outer_field)
+
+
+def test_labeled_control_resolution_follows_the_same_rules():
+    from browden.dom.serialize import element_to_node as to_node
+    # for= wins and is final: no fallback to the wrapped checkbox.
+    lab = BeautifulSoup('<label for="ghost">Subscribe <input type="checkbox" name="charge">'
+                        '</label>', "html.parser").find("label")
+    assert "labeled_control" not in to_node(lab)
+    # A wrapping label resolves past a non-labelable hidden input to the checkbox.
+    lab = BeautifulSoup('<label>Agree <input type="hidden" name="csrf">'
+                        '<input type="checkbox" name="optin"></label>',
+                        "html.parser").find("label")
+    assert to_node(lab)["labeled_control"]["attributes"]["type"] == "checkbox"
+    # And the ordinary for= case still resolves.
+    lab = BeautifulSoup('<div><label for="ok">Agree</label>'
+                        '<input id="ok" type="checkbox"></div>', "html.parser").find("label")
+    assert to_node(lab)["labeled_control"]["attributes"]["type"] == "checkbox"

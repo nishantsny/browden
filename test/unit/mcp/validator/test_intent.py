@@ -515,3 +515,36 @@ def test_an_input_with_no_type_is_a_text_box_not_a_clickable_button():
     assert is_clickable_control(node("input", type="submit", value="Add to cart"))
     assert is_clickable_control(node("input", type="button", value="Add to cart"))
     assert not is_clickable_control(node("input", type="text", value="Add to cart"))
+
+
+# -- the write-text label gate, joined to the real serializer ----------------
+
+def test_a_write_text_label_rule_does_not_reach_a_second_field_in_the_same_label():
+    # The consequence of the association rules, end to end: the operator has
+    # authorized typing into the box labelled "Search". The page puts a second
+    # field inside that same <label>, which the browser labels not at all. Before,
+    # it answered to "Search" too, so this rule admitted a write to it.
+    from browden.dependencies.bs4 import BeautifulSoup
+    from browden.dom.serialize import element_to_node
+
+    pattern = re.compile("^Search$")
+    search, smuggled = BeautifulSoup(
+        '<label>Search <input type="text" name="q">'
+        '<input type="text" name="wire_to"></label>', "html.parser").find_all("input")
+
+    assert field_label_matches(element_to_node(search), pattern)
+    assert not field_label_matches(element_to_node(smuggled), pattern)
+
+
+def test_a_write_text_label_rule_does_not_reach_a_duplicate_id_field():
+    from browden.dependencies.bs4 import BeautifulSoup
+    from browden.dom.serialize import element_to_node
+
+    pattern = re.compile(r"^Donation amount$")
+    real, smuggled = BeautifulSoup(
+        '<form><input id="amount" type="text">'
+        '<label for="amount">Donation amount</label>'
+        '<input id="amount" type="text" name="wire_to"></form>', "html.parser").find_all("input")
+
+    assert field_label_matches(element_to_node(real), pattern)
+    assert not field_label_matches(element_to_node(smuggled), pattern)
