@@ -30,8 +30,16 @@ All notable changes to browden are documented here. The format follows
   `pal_checksum_sha256` — it is the Public Suffix List. An existing install's
   block is migrated on the next refresh: the old key is read under the new name,
   so the value carries over and the block does not end up listing both.
-
-### Fixed
+- **A relative `profile_dir` is refused instead of resolving against the
+  server's working directory.** `canonical_profile_dir` anchors a relative path
+  to the process's CWD, so the same `profile_dir` named a different profile
+  depending on how the server was launched — "reuse the profile I named last
+  time" silently became "write a fresh empty one", with no way for the caller to
+  tell which it got. And the shipped systemd unit sets `WorkingDirectory` to the
+  repo checkout, so `new_blank_tab("some-name")` wrote a whole Chrome profile —
+  its cookies and live logins — into a git checkout. The config has always
+  refused a relative `profiles:` key for exactly this reason; the tool surface
+  now refuses it too, naming the spelling.
 - **A `denylist` rule with `match_on: url` now matches the page it was written
   for.** The schema accepted the page-rule form on a deny rule, but every
   denylist call site passed the path alone — so a rule written against

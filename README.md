@@ -316,6 +316,14 @@ the credentialed profile narrow while a scratch profile browses freely.
   nor learn it exists) — don't keep tabs you care about open in a
   browden-driven window.
 
+**A `profile_dir` must be absolute.** A relative one resolves against the
+*server's* working directory, so the same name means a different profile
+depending on how the server was launched — and under the shipped systemd unit
+that directory is the repo checkout, where `new_blank_tab("research")` would
+write a whole Chrome profile, cookies and live logins included. It is refused,
+naming the spelling. (The config has always refused a relative `profiles:` key
+for the same reason.)
+
 ## Safety: the allowlist
 
 Every URL is checked before Chrome is told to go there, and it is read with a

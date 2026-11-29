@@ -30,6 +30,7 @@ from .validator import (
     BrowdenAccessRuleSet,
     BrowdenRuntimeConfiguration,
     SessionBusyError,
+    ValidationError,
     click_gate,
     frame_gate,
     press_key_gate,
@@ -132,10 +133,33 @@ def _resolve_profile_dir(profile_dir: str | None) -> Path:
     Canonicalized through the shared :func:`canonical_profile_dir`, so a path a
     caller spells one way names the same profile as the same path spelled
     another way — here and anywhere else a profile is named.
+
+    **A caller's ``profile_dir`` must be absolute.** ``canonical_profile_dir``
+    anchors a relative path to the server's *working directory*, so the same
+    ``profile_dir`` names a different profile depending on how the server was
+    launched: "reuse the profile I named last time" silently becomes "write a
+    fresh empty one", and the caller cannot tell which it got. Worse, under the
+    shipped systemd unit that working directory is the repo checkout, so a bare
+    name like ``"research"`` writes a whole Chrome profile — its cookies and live
+    logins — into a git checkout. The config has always refused a relative
+    ``profiles:`` key for this reason (``schema._check_profiles``); the tool
+    surface now refuses it too, rather than accepting what the config forbids.
+
+    Raises :class:`ValidationError`, which reaches the caller as the refusal
+    message, like every other gate.
     """
-    if profile_dir:
-        return canonical_profile_dir(profile_dir)
-    return _default_profile_dir()
+    if not profile_dir:
+        return _default_profile_dir()
+    try:
+        expanded = Path(profile_dir).expanduser()
+    except (OSError, RuntimeError, ValueError) as e:
+        raise ValidationError(f"profile_dir {profile_dir!r} is not a usable path: {e}") from None
+    if not expanded.is_absolute():
+        raise ValidationError(
+            f"profile_dir {profile_dir!r} must be an absolute path — a relative one would "
+            f"resolve against the server's working directory, so it would name a "
+            f"different profile depending on how the server was launched")
+    return canonical_profile_dir(profile_dir)
 
 
 def _access_rules_for(session) -> BrowdenAccessRuleSet:
@@ -293,6 +317,12 @@ async def new_blank_tab(profile_dir: str | None = None, incognito: bool = False,
         logins and allowlist rules. The returned id is only valid for that same
         profile. Call list_profiles first to see which profiles exist and what
         each one is for.
+
+        It must be an **absolute** path: a relative one would resolve against
+        the server's working directory, so the same name would mean a different
+        profile depending on how the server was launched — and under the shipped
+        systemd unit that is the repo checkout, where a Chrome profile has no
+        business being written.
 
     incognito (optional, default: false)
         true opens a tab that starts signed out: its own cookie jar and storage,
