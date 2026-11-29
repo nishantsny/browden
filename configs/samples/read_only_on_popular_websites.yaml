@@ -76,5 +76,5 @@ infra:
 # checkpoints:
 #   tranco_id:
 #   tranco_checksum_sha256:
-#   pal_checksum_sha256:
+#   psl_checksum_sha256:
 # <<< browden provenance <<<

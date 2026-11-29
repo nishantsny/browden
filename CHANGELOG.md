@@ -7,6 +7,30 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **An `<input>` with no `type` is no longer treated as a clickable button.**
+  HTML's default for a type-less `<input>` is `text`, but
+  `is_clickable_control` defaulted to `submit`, so a bare `<input>` read as a
+  submit button that a host's `click` label rule could then authorize. Clicking
+  a text box is harmless in itself; a gate predicate being wrong about what an
+  element *is* is not worth keeping.
+- **CI workflows declare `permissions: contents: read`.** `unit` and `e2e` had
+  no `permissions` block, so each inherited the repository default — which can
+  be read-write. (`release` already declared the `contents: write` it needs.)
+- **Third-party GitHub Actions are pinned to commit SHAs** rather than mutable
+  tags, with the version kept in a trailing comment. A tag can be moved, and a
+  moved tag runs new code inside a workflow with the repository's token.
+- **The systemd unit sets `NoNewPrivileges=yes`.** Deliberately just that one:
+  `ProtectSystem`/`ProtectHome` would cut Chrome off from the profile directory
+  it has to write, and `PrivateTmp` would hide the X11 socket in `/tmp/.X11-unix`
+  that headed Chrome connects to through `DISPLAY`.
+
+### Fixed
+- **The PSL provenance checkpoint is spelled `psl_checksum_sha256`**, not
+  `pal_checksum_sha256` — it is the Public Suffix List. An existing install's
+  block is migrated on the next refresh: the old key is read under the new name,
+  so the value carries over and the block does not end up listing both.
+
 ### Fixed
 - **A `denylist` rule with `match_on: url` now matches the page it was written
   for.** The schema accepted the page-rule form on a deny rule, but every

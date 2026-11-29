@@ -505,3 +505,13 @@ def test_contenteditable_still_rejects_integrity_failures():
     assert not is_focusable_control(node("div", contenteditable="true", **{"aria-hidden": "true"}))
     assert not is_focusable_control(
         node("div", contenteditable="true", **{"data-agent-recommended": "1"}))
+
+
+def test_an_input_with_no_type_is_a_text_box_not_a_clickable_button():
+    # HTML's default for a type-less <input> is "text". Defaulting to "submit"
+    # made a bare <input> read as a clickable button, which the operator's label
+    # rule could then authorize.
+    assert not is_clickable_control(node("input", value="Add to cart"))
+    assert is_clickable_control(node("input", type="submit", value="Add to cart"))
+    assert is_clickable_control(node("input", type="button", value="Add to cart"))
+    assert not is_clickable_control(node("input", type="text", value="Add to cart"))

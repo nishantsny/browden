@@ -14,7 +14,7 @@ This module writes that provenance next to the perimeter it describes — a smal
     # checkpoints:
     #   tranco_id: XN2NN
     #   tranco_checksum_sha256: <64 hex>
-    #   pal_checksum_sha256: <64 hex>
+    #   psl_checksum_sha256: <64 hex>
     # <<< browden provenance <<<
 
 It is written as YAML **comments**, deliberately: the allowlist schema treats any
@@ -41,7 +41,13 @@ _END = "# <<< browden provenance <<<"
 # The keys we render, in this order, always (missing ones show as empty
 # placeholders so the block's shape is stable across partial updates — a Tranco
 # refresh leaves the PSL line intact and vice-versa).
-_KNOWN_KEYS = ("tranco_id", "tranco_checksum_sha256", "pal_checksum_sha256")
+_KNOWN_KEYS = ("tranco_id", "tranco_checksum_sha256", "psl_checksum_sha256")
+
+# The PSL checksum shipped under a typo'd key ("pal") up to v1.12.0. An existing
+# install carries that spelling, and an unknown key is preserved as an extra, so
+# without this a refreshed block would show both lines and neither would look
+# authoritative. Renamed on read: the value is the same bytes either way.
+_RENAMED_KEYS = {"pal_checksum_sha256": "psl_checksum_sha256"}
 
 _PREAMBLE = (
     "# Fingerprints the exact data snapshots that define this read perimeter, so\n"
@@ -80,8 +86,9 @@ def _parse_existing(lines: list[str]) -> tuple[int, int, dict[str, str]]:
             continue
         if ":" in body:
             key, _, val = body.partition(":")
-            if key.strip():
-                values[key.strip()] = val.strip()
+            key = _RENAMED_KEYS.get(key.strip(), key.strip())
+            if key and not (key in values and not val.strip()):
+                values[key] = val.strip()
     return start, end, values
 
 
