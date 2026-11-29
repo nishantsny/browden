@@ -27,18 +27,28 @@ _ENCODED_DOT = re.compile(r"%2e", re.IGNORECASE)
 def _normalize_path(path: str) -> str:
     """Resolve a URL path to the form Chrome will actually request.
 
-    Chrome decodes an encoded dot (``%2e`` -> ``.``) and removes ``.`` / ``..``
-    segments *before* issuing the request, so a path-scoped allow/deny rule has
-    to match against that resolved form. Otherwise ``/./checkout``,
-    ``/x/../checkout`` and ``/%2e/checkout`` all slip past a rule written for
-    ``/checkout`` (a denylist entry is evaded; a path-scoped allow is escaped).
+    A path reaching a matcher from :func:`~browden.common.url.parse_url` has
+    already been resolved by the URL library, which is the authority on what the
+    browser will request. This stays as the matcher's **own** guarantee, for a
+    caller that hands it a raw path instead (a direct ``is_allowed`` call, a
+    test), so the matcher is never the weak link whoever calls it:
 
-    We decode *only* the dot encoding, not the whole path: Chrome keeps other
-    percent-escapes (notably ``%2f``) encoded, so a blanket unquote would diverge
-    from the browser in the other direction. A leading and trailing slash are
-    preserved because both are significant to the regexes rules are written with.
+    Chrome treats a backslash as a path separator (``\\`` -> ``/``, for every
+    special scheme), decodes an encoded dot (``%2e`` -> ``.``) and removes ``.``
+    / ``..`` segments *before* issuing the request, so a path-scoped allow/deny
+    rule has to match against that resolved form. Otherwise ``/./checkout``,
+    ``/x/../checkout``, ``/%2e/checkout`` and ``/x\\../checkout`` all slip past
+    a rule written for ``/checkout`` (a denylist entry is evaded; a path-scoped
+    allow is escaped).
+
+    We rewrite *only* the literal backslash and decode *only* the dot encoding,
+    not the whole path: Chrome keeps other percent-escapes encoded — ``%2f``, and
+    ``%5c`` too, which it requests verbatim rather than reading as a separator
+    (measured on Chrome 158) — so a blanket unquote would diverge from the
+    browser in the other direction. A leading and trailing slash are preserved
+    because both are significant to the regexes rules are written with.
     """
-    decoded = _ENCODED_DOT.sub(".", path)
+    decoded = _ENCODED_DOT.sub(".", path.replace("\\", "/"))
     leading = decoded.startswith("/")
     trailing = decoded.endswith("/")
     out: list[str] = []

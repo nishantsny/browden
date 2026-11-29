@@ -48,7 +48,10 @@ async def test_mcp_endpoint(mcp_server, mcp_client_session):
         # not only the fact of an error.
         nav_res = await mcp_client.call_tool("navigate", {"url": "data:text/html,<h1>Hello</h1>", "id": handle})
         assert nav_res.is_error is True
-        assert "not on allowlist" in nav_res.content[0].text
+        # A data: URL is refused by the URL parser (browden prepends https:// to
+        # a string with no "://", and the result is not a loadable URL) rather
+        # than by the allowlist — either way the navigation does not happen.
+        assert "not a URL the browser can load" in nav_res.content[0].text
     
         # invalidate_dom_cache drops the snapshot that query built; the next read
         # re-fetches and still answers.

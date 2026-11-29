@@ -17,9 +17,8 @@ checks here are best-effort defence in depth on the cached snapshot.
 """
 
 import re
-from urllib.parse import urljoin, urlparse
-
 from ...common.key_chord import CONTROL_KEYS
+from ...common.url import parse_url
 
 # Attributes a tab uses to steer AI agents — untrustworthy by construction, so an
 # element carrying them is rejected rather than trusted. (See the Amazon tab's
@@ -319,12 +318,18 @@ def classify_anchor_target(node: dict, current_url: str) -> "tuple[str, str | No
     href = (node.get("attributes", {}).get("href") or "").strip()
     if not href:
         return ("inpage", None)
-    resolved = urljoin(current_url, href)
-    scheme = urlparse(resolved).scheme.lower()
-    if scheme in ("", "javascript"):
+    # Resolved against the document the anchor sits in, by the browser's rules —
+    # `urllib.parse.urljoin` resolves some of the same inputs differently, and
+    # the result here is what the read gate will judge (see common/url.py).
+    resolved = parse_url(href, base=current_url)
+    if resolved is None:
+        # No conforming parser can read it, so the browser would not navigate
+        # there. Refuse rather than click something whose target is unknowable.
+        return ("blocked", None)
+    if resolved.scheme in ("", "javascript"):
         return ("inpage", None)  # in-page fragment or a JS onclick handler
-    if scheme in ("http", "https"):
-        return ("nav", resolved)
+    if resolved.scheme in ("http", "https"):
+        return ("nav", resolved.href)
     return ("blocked", None)  # mailto:, tel:, data:, file:, …
 
 

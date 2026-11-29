@@ -42,6 +42,47 @@ All notable changes to browden are documented here. The format follows
   query and fragment are now threaded through `ReadPolicy`, `is_denied`, the
   write actions' gate 1 and `hidden_frames` lookup. A `match_on: path` rule (the
   default) ignores them, so no existing rule changes what it denies.
+### Security
+- **Every gate now reads a URL with a WHATWG URL parser (`ada-url`) instead of
+  `urllib.parse`.** browden decides whether the browser may go somewhere, so the
+  only parse that can be right is the browser's — and `urllib.parse` implements
+  different rules than every browser. Three of those differences were allowlist
+  bypasses, all measured against Chrome 158:
+  - **A backslash ends the authority.** Chrome reads
+    `https://evil.example\@allowed.example/` as host `evil.example` with path
+    `/@allowed.example/`; `urllib` kept the span in `netloc` and split userinfo
+    at the last `@`, reporting `allowed.example`. So a URL nowhere near the read
+    allowlist passed validation, and Chrome loaded it in the profile holding the
+    real logins. Reachable through `navigate`, and through a page-supplied
+    `<a href>` at the click gate — which has no landing re-gate at all.
+  - **A backslash separates path segments**, so `/x\../checkout` is requested as
+    `/checkout` while a denylist entry for `^/checkout` did not match it.
+  - **A host is percent-decoded and UTS-46-mapped before it is resolved**, so
+    `ev%69l.example`, fullwidth `ｅvil.example` and `evil。example` all reached a
+    host the denylist named.
+  The parser also resolves relative `<a href>` targets the way the page would,
+  in place of `urllib.parse.urljoin`, and refuses a URL no conforming parser can
+  read (`https://ev%5cil.example/`) rather than inventing a host for it. Unicode
+  hosts now reduce to their punycode form on both sides, so a rule key typed in
+  Unicode matches the host a URL resolves to.
+- **The `click` anchor gate runs its target through `validate_url`** rather than
+  its own `read_policy.is_allowed` call, so where an anchor would navigate clears
+  every check `navigate` applies to the same URL — the parse, the scheme gate and
+  the allowlist — and the refusal says which one failed. One intended
+  consequence: a plaintext `http://` anchor target now needs the same explicit
+  `website_overrides` entry `navigate` needs for it, where before a read-allowed
+  host admitted it on any scheme.
+
+### Changed
+- **`navigate` is handed the browser's serialization of the URL it validated.**
+  `validate_url` returns what the browser will actually request, so a host-only
+  URL gains its root path (`amazon.com` → `https://amazon.com/`) and a space is
+  percent-encoded (`?q=hello world` → `?q=hello%20world`). The URL that was
+  judged is now literally the URL that is driven.
+- **A page selector written with a literal space no longer matches.** Paths reach
+  a rule in the form the browser requests them, so `path: ['^/my file$']` must be
+  spelled `^/my%20file$`. Dot segments, `%2e` and `\` were already resolved
+  before matching; this is the same normalization applied consistently.
 
 ## [1.12.0] — 2026-11-29
 

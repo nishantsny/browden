@@ -32,7 +32,8 @@ def wildcard() -> HostRuleMatcher:
 
 
 def test_bare_domain_normalized(amazon_only):
-    assert validate_url("amazon.com", amazon_only) == "https://amazon.com"
+    # The browser's serialization, which gives a host-only URL its root path.
+    assert validate_url("amazon.com", amazon_only) == "https://amazon.com/"
 
 
 def test_homepage_allowed_with_trailing_slash(amazon_only):
@@ -68,9 +69,12 @@ def test_fragment_preserved_for_allowlisted_url(amazon_only):
     assert validate_url(url, amazon_only) == url
 
 
-def test_space_preserved_in_query(amazon_only):
+def test_space_in_query_is_percent_encoded(amazon_only):
+    # A space is not a URL character: the browser encodes it before requesting,
+    # and validate_url returns what the browser will actually use. The space is
+    # carried, not dropped — it is simply spelled %20.
     url = "https://amazon.com/?q=hello world"
-    assert validate_url(url, amazon_only) == url
+    assert validate_url(url, amazon_only) == "https://amazon.com/?q=hello%20world"
 
 
 def test_non_allowlisted_path_rejected(amazon_only):
@@ -83,9 +87,20 @@ def test_non_allowlisted_host_rejected(amazon_only):
         validate_url("https://evil.example.com/", amazon_only)
 
 
-def test_no_host_rejected(amazon_only):
-    with pytest.raises(ValidationError, match="no host"):
+def test_host_less_special_scheme_url_rejected(amazon_only):
+    # "http://" names no host, which makes it unparseable for a special scheme —
+    # the browser will not load it, so the parser's refusal is the right one.
+    with pytest.raises(ValidationError, match="not a URL the browser can load"):
         validate_url("http://", amazon_only)
+
+
+def test_parseable_url_with_no_host_rejected(amazon_only):
+    # A non-special scheme parses with an empty host, and there is then nothing
+    # to gate — only file:// is allowed to be authority-less (it is gated on its
+    # path instead). Note a string with no "://" at all never reaches here:
+    # validate_url prepends https:// to it first, by design.
+    with pytest.raises(ValidationError, match="no host"):
+        validate_url("foo://", amazon_only)
 
 
 def test_empty_string_rejected(amazon_only):
@@ -279,3 +294,80 @@ def test_validate_url_refuses_a_hash_route_denied_by_a_match_on_url_rule():
     with pytest.raises(ValidationError, match="not on allowlist"):
         validate_url("https://app.example/#/admin/users", rs.read_policy)
     assert validate_url("https://app.example/#/profile", rs.read_policy)
+# -- the gate reads a URL the way the browser does ---------------------------
+#
+# urllib.parse implements different rules than every browser, and three of the
+# differences were allowlist bypasses. These pin the *host and path the gate
+# judges*, not merely "it refused": a refusal could come from the wrong reason
+# and still pass. All three were measured against Chrome 158 — see
+# browden/common/url.py.
+
+def test_backslash_authority_is_read_as_the_browser_reads_it(amazon_only, wildcard):
+    # A backslash ENDS the authority, so this URL names evil.example, not
+    # amazon.com. urllib reported amazon.com (userinfo split at the last '@'),
+    # which the gate then allowed while Chrome fetched evil.example.
+    url = "https://evil.example\\@amazon.com/"
+    with pytest.raises(ValidationError, match="not on allowlist"):
+        validate_url(url, amazon_only)
+    # Under an allow-everything policy it is admitted — but as the host it really
+    # names, and the URL handed to the browser says so.
+    assert validate_url(url, wildcard) == "https://evil.example/@amazon.com/"
+
+
+def test_backslash_path_segments_are_resolved(wildcard):
+    # `\` separates path segments, so Chrome requests /checkout here.
+    rs = BrowdenAccessRuleSet({"read": {"enabled": False},
+                               "denylist": {"shop.example": ["^/checkout"]}})
+    assert not ensure_url_allowed(rs, "https://shop.example/x\\../checkout")
+    assert validate_url("https://shop.example/x\\../checkout", wildcard) \
+        == "https://shop.example/checkout"
+
+
+def test_percent_encoded_host_is_decoded(wildcard):
+    # A host is percent-decoded before it is resolved, so this names evil.example.
+    rs = BrowdenAccessRuleSet({"read": {"enabled": False},
+                               "denylist": {"evil.example": [".*"]}})
+    assert not ensure_url_allowed(rs, "https://ev%69l.example/x")
+    assert validate_url("https://ev%69l.example/x", wildcard) == "https://evil.example/x"
+
+
+def test_compatibility_forms_in_a_host_are_mapped(wildcard):
+    # UTS-46 folds fullwidth forms and the alternative label separators.
+    assert validate_url("https://ｅvil.example/", wildcard) == "https://evil.example/"
+    assert validate_url("https://evil.example。x/", wildcard) == "https://evil.example.x/"
+
+
+def test_unicode_host_is_punycoded(wildcard):
+    assert validate_url("https://bücher.example/", wildcard) \
+        == "https://xn--bcher-kva.example/"
+
+
+def test_a_url_no_browser_can_load_is_refused(wildcard):
+    # The decoded backslash is a forbidden host code point, so a conforming
+    # parser refuses the URL outright and Chrome never loads it. There is no
+    # host to judge, so the gate refuses rather than guessing at one.
+    with pytest.raises(ValidationError, match="not a URL the browser can load"):
+        validate_url("https://ev%5cil.example/x", wildcard)
+
+
+def test_dot_segments_and_encoded_dots_are_still_resolved(wildcard):
+    # The M1 cases, now the parser's job rather than _normalize_path's.
+    assert validate_url("https://shop.example/x/../checkout", wildcard) \
+        == "https://shop.example/checkout"
+    assert validate_url("https://shop.example/%2e%2e/checkout", wildcard) \
+        == "https://shop.example/checkout"
+
+
+def test_a_scheme_bearing_url_with_no_slashes_is_refused_by_its_own_spelling(wildcard):
+    # `data:text/html,...` has no "://", so the bare-host convenience prepends
+    # https:// and the result is unloadable. It is refused, and the message
+    # quotes what the caller passed rather than the mangled form.
+    with pytest.raises(ValidationError, match=r"not a URL the browser can load: data:text/html"):
+        validate_url("data:text/html,<h1>Hi</h1>", wildcard)
+
+
+def test_a_bare_host_with_a_port_still_works(wildcard):
+    # The reason the prepend is a dumb "://" test: under WHATWG these parse as a
+    # scheme with an empty host, so a parse-first heuristic would refuse them.
+    assert validate_url("localhost:3000", wildcard) == "https://localhost:3000/"
+    assert validate_url("amazon.com:8443/dp/x", wildcard) == "https://amazon.com:8443/dp/x"

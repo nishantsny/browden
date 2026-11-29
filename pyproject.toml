@@ -21,6 +21,10 @@ dependencies = [
   # own page-scoped CDP session refuses to do.
   # Already in the tree as a selenium dependency; declared here because we import it.
   "websocket-client>=1.8",
+  # Direct import: the WHATWG URL parser the gates read every URL with (see
+  # browden/common/url.py). urllib.parse implements different rules than every
+  # browser, and three of those differences were allowlist bypasses.
+  "ada-url>=4.1,<5",
   "beautifulsoup4>=4.12",
   "pyyaml>=6.0",
   "publicsuffix2>=2.2019",

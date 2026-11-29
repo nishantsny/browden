@@ -318,7 +318,12 @@ the credentialed profile narrow while a scratch profile browses freely.
 
 ## Safety: the allowlist
 
-Every URL is checked before Chrome is told to go there. Merely *navigating* to a
+Every URL is checked before Chrome is told to go there, and it is read with a
+**WHATWG URL parser** — the same standard the browser implements — so the host
+and path that get judged are the ones Chrome will actually request. (`urllib.parse`
+splits URLs by different rules, and three of those differences were bypasses: a
+backslash ends the authority, a backslash separates path segments, and a host is
+percent-decoded and UTS-46-mapped before it is resolved.) Merely *navigating* to a
 hostile page is risky. Each page's content is fed to the LLM and can lead to prompt injection. 
 The "allowlist" policy has **four layers**. The first three are evaluated in order
 (first match wins); the fourth bounds `upload_file` alone, and is additional to — never
@@ -756,7 +761,9 @@ from a non-graphical parent process. Restart the agent to register the server.
 
 Requirements: Python ≥ 3.11 and Google Chrome on the host. Runtime deps are
 `mcp[cli]`, `selenium` (bundles Selenium Manager, so ChromeDriver auto-
-downloads), `beautifulsoup4`, and `pyyaml`.
+downloads), `beautifulsoup4`, `pyyaml`, `publicsuffix2`, and `ada-url` (a
+WHATWG-conformant URL parser — the gate has to read a URL the way the browser
+reads it, and `urllib.parse` does not; see `browden/common/url.py`).
 
 ```bash
 uv sync --extra dev                     # locked install from uv.lock (or: python -m venv .venv && pip install -e ".[dev]")
