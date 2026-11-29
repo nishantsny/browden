@@ -284,6 +284,16 @@ def test_allow_all_may_enter_any_hidden_frame():
     assert hidden_frame_selectors(scratch, "https://any.test/page") == ("*",)
 
 
+def test_validate_url_refuses_a_hash_route_denied_by_a_match_on_url_rule():
+    # End to end: validate_url already passed the query and fragment to the read
+    # policy; the denylist veto inside it now sees them too.
+    rs = BrowdenAccessRuleSet({
+        "read": {"enabled": False},
+        "denylist": {"app.example": [{"path": ["^/#/admin.*"], "match_on": "url"}]},
+    })
+    with pytest.raises(ValidationError, match="not on allowlist"):
+        validate_url("https://app.example/#/admin/users", rs.read_policy)
+    assert validate_url("https://app.example/#/profile", rs.read_policy)
 # -- the gate reads a URL the way the browser does ---------------------------
 #
 # urllib.parse implements different rules than every browser, and three of the

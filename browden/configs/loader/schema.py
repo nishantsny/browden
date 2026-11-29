@@ -4,6 +4,9 @@ The expected shape (see configs/samples/read_only_on_popular_websites.yaml):
 
     denylist:                     # always refused; host -> path regexes
       <host>: [<path regex>, ...]
+      <host>:                     # or page rules, to scope on query/fragment
+        - path: ['^/#/admin.*']
+          match_on: url           # 'path' (default) | 'url' (+query+fragment)
 
     read:                         # the read/navigate gate
       enabled: <bool>             # master switch (default true)

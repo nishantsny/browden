@@ -719,6 +719,54 @@ def test_runtime_configuration_decides_only_through_its_rule_set():
         assert not hasattr(rc, member)
 
 
+# -- denylist page rules: match_on: url --------------------------------------
+
+def test_denylist_match_on_url_matches_a_hash_routed_page():
+    # The schema accepts `match_on: url` on a deny rule, and it is the only way
+    # to name a page on a hash-routed SPA (every page shares the path "/"). The
+    # denylist must therefore be handed the fragment, or the rule loads and
+    # silently denies nothing.
+    rs = BrowdenAccessRuleSet({
+        "read": {"enabled": False},
+        "denylist": {"app.example": [{"path": ["^/#/admin.*"], "match_on": "url"}]},
+    })
+    assert rs.is_denied("app.example", "/", "", "/admin/users")              # was a bypass
+    assert not rs.read_policy.is_allowed("app.example", "/", "", "/admin/users")
+    # Another page of the same SPA is untouched — the rule is page-scoped.
+    assert not rs.is_denied("app.example", "/", "", "/profile")
+    assert rs.read_policy.is_allowed("app.example", "/", "", "/profile")
+
+
+def test_denylist_match_on_url_matches_a_query_scoped_page():
+    rs = BrowdenAccessRuleSet({
+        "read": {"enabled": False},
+        "denylist": {"app.example": [{"path": [r"^/view\?mode=admin"], "match_on": "url"}]},
+    })
+    assert rs.is_denied("app.example", "/view", "mode=admin", "")
+    assert not rs.is_denied("app.example", "/view", "mode=read", "")
+
+
+def test_denylist_match_on_url_still_blocks_broadly():
+    # A deny rule prefix-matches (start-anchored), so naming a page also denies
+    # everything under it — the url form keeps that.
+    rs = BrowdenAccessRuleSet({
+        "denylist": {"app.example": [{"path": ["^/#/admin"], "match_on": "url"}]},
+    })
+    assert rs.is_denied("app.example", "/", "", "/admin")
+    assert rs.is_denied("app.example", "/", "", "/admin/users/42")
+
+
+def test_denylist_match_on_path_ignores_query_and_fragment():
+    # The default form is unchanged: it decides on the path alone, so passing
+    # the query and fragment through cannot make an existing rule deny more.
+    rs = BrowdenAccessRuleSet({
+        "read": {"enabled": False},
+        "denylist": {"app.example": ["^/admin"]},
+    })
+    assert rs.is_denied("app.example", "/admin", "x=1", "frag")
+    assert rs.is_denied("app.example", "/admin")
+    # A fragment is not a path, and a path rule must not read it as one.
+    assert not rs.is_denied("app.example", "/", "", "/admin")
 # -- host canonicalization meets the parser halfway --------------------------
 
 def test_a_unicode_rule_key_matches_the_punycode_host_a_url_resolves_to():

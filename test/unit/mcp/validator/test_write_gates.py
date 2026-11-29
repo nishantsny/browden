@@ -1264,6 +1264,16 @@ def test_a_tab_is_refused_in_every_field(tag, attrs):
             "https://forms.test/f", "#n", _found(_field_node(tag, **attrs)))
 
 
+def test_write_action_refused_on_a_page_denied_by_a_match_on_url_rule():
+    # Gate 1 consults the denylist with the whole page selector, so a deny rule
+    # scoped to a hash route vetoes a write there as it vetoes a read.
+    rs = BrowdenAccessRuleSet({
+        "denylist": {"app.example": [{"path": ["^/#/admin.*"], "match_on": "url"}]},
+        "click": {"app.example": {"paths": [".*"], "label": ".*"}},
+    })
+    check_action_host(rs, "click", "https://app.example/#/dashboard")  # no raise
+    with pytest.raises(ValidationError, match="denylist"):
+        check_action_host(rs, "click", "https://app.example/#/admin/users")
 # -- gate 2b: the anchor target goes through the full read gate --------------
 
 def test_click_anchor_with_backslash_authority_is_judged_on_its_real_host():

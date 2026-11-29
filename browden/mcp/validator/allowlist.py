@@ -360,7 +360,12 @@ class ReadPolicy:
         self._allow_all = allow_all
 
     def is_allowed(self, host: str, path: str, query: str = "", fragment: str = "") -> bool:
-        if self._denylist.is_allowed(host, path):
+        # The denylist is handed the query and fragment too, like every branch
+        # below: without them a deny rule with `match_on: url` is tested against
+        # the bare path and can never match the `path?query#fragment` selector it
+        # was written for (a `match_on: path` rule ignores them, so nothing
+        # changes for one).
+        if self._denylist.is_allowed(host, path, query, fragment):
             return False
         if not self._enabled:
             return True

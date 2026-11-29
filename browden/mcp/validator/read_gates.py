@@ -227,7 +227,7 @@ def hidden_frame_selectors(access_rules: BrowdenAccessRuleSet, url: str) -> "tup
     p = parse_url(url)
     if p is None:
         return ()
-    if access_rules.is_denied(p.host, p.path):
+    if access_rules.is_denied(p.host, p.path, p.query, p.fragment):
         return ()
     selectors: "list[str]" = []
     for action in ("write-text", "press-key"):
