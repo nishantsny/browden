@@ -206,7 +206,7 @@ def hidden_frame_selectors(access_rules: BrowdenAccessRuleSet, url: str) -> "tup
     """
     p = urlparse(url)
     host = p.hostname or ""
-    if access_rules.is_denied(host, p.path):
+    if access_rules.is_denied(host, p.path, p.query, p.fragment):
         return ()
     selectors: "list[str]" = []
     for action in ("write-text", "press-key"):

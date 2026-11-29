@@ -360,9 +360,15 @@ class BrowdenAccessRuleSet:
         return max((r.max_bytes if r.max_bytes is not None else self._max_upload_bytes
                     for r in rules), default=self._max_upload_bytes)
 
-    def is_denied(self, host: str, path: str) -> bool:
-        """True if ``(host, path)`` is on the denylist (refused for every action)."""
-        return self._denylist.is_allowed(host, path)
+    def is_denied(self, host: str, path: str, query: str = "", fragment: str = "") -> bool:
+        """True if this page is on the denylist (refused for every action).
+
+        ``query`` / ``fragment`` complete the page selector, so a deny rule with
+        ``match_on: url`` matches what it was written against. They are ignored
+        by a ``match_on: path`` rule (the default), so a caller that has no use
+        for them can leave them out.
+        """
+        return self._denylist.is_allowed(host, path, query, fragment)
 
     def section(self, action: str) -> HostRuleMatcher:
         """Return the host/page-admission allowlist for ``action`` (labels ignored);
