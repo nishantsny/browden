@@ -51,7 +51,7 @@ def fetch(out_path: Path, url: str = PSL_URL,
     out_path.write_bytes(blob)
     print(f"Wrote {out_path} ({len(blob)} bytes)")
     if allowlist_path is not None:
-        update_checkpoints(allowlist_path, {"pal_checksum_sha256": sha256_hex(blob)})
+        update_checkpoints(allowlist_path, {"psl_checksum_sha256": sha256_hex(blob)})
     return len(blob)
 
 

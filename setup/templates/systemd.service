@@ -12,5 +12,11 @@ ExecStart={python} -m browden.mcp.server --allowlist {allowlist}
 Restart=always
 RestartSec=5
 
+# The server drives a browser as this user; it never needs to gain privileges.
+# Deliberately just this one: ProtectSystem/ProtectHome would cut Chrome off from
+# the profile directory it must write, and PrivateTmp would hide the X11 socket
+# in /tmp/.X11-unix that headed Chrome connects to via DISPLAY.
+NoNewPrivileges=yes
+
 [Install]
 WantedBy=default.target

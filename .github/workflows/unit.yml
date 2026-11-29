@@ -8,16 +8,21 @@ on:
 # Unit tests never launch a browser or a service, so they run fast on every
 # OS — this matrix is what guards the cross-platform setup/backend code paths
 # (Chrome discovery, cache dirs, the launchd/Task Scheduler installers).
+# Least privilege: the job only reads the repo. A workflow with no permissions
+# block inherits the repository default, which can be read-write.
+permissions:
+  contents: read
+
 jobs:
   # Lint gates real defects only (ruff's default pyflakes/pycodestyle-core
   # rules — unused/undefined names and the like), not formatting style.
   lint:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 
@@ -38,10 +43,10 @@ jobs:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
 
       - name: Set up Python
-        uses: actions/setup-python@v7
+        uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7
         with:
           python-version: "3.12"
 

@@ -76,7 +76,7 @@ def test_onetime_setup_installs_config_and_service(tmp_path):
         # checksum in the provenance block; the Tranco snapshot WAS pre-seeded so
         # its fetch was skipped and those fields stay empty placeholders.
         provenance = _PROVENANCE_MARKER + installed.split(_PROVENANCE_MARKER, 1)[1]
-        assert re.search(r"^#\s*pal_checksum_sha256: [0-9a-f]{64}$",
+        assert re.search(r"^#\s*psl_checksum_sha256: [0-9a-f]{64}$",
                          provenance, re.MULTILINE)
         assert re.search(r"^#\s*tranco_checksum_sha256:\s*$",
                          provenance, re.MULTILINE)

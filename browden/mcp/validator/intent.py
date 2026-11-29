@@ -235,7 +235,12 @@ def is_clickable_control(node: dict) -> bool:
     # 2. Must be a real, statically-plausible clickable control.
     tag = node.get("tag")
     is_button = tag == "button" or _role(attrs) in _CLICKABLE_ARIA_ROLES
-    is_submit = tag == "input" and attrs.get("type", "submit") in _CLICKABLE_INPUT_TYPES
+    # `<input>` with no type attribute is a TEXT input per HTML, not a submit
+    # button, so the default here has to be "text" — defaulting to "submit" made
+    # a bare `<input>` read as a clickable button the operator's label rule could
+    # then authorize. Clicking a text box is harmless in itself; being wrong
+    # about what an element *is* at a gate predicate is not a thing to keep.
+    is_submit = tag == "input" and attrs.get("type", "text") in _CLICKABLE_INPUT_TYPES
     is_anchor = tag == "a"
     return is_button or is_submit or is_anchor or is_label_activation(node)
 
