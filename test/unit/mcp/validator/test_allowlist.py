@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from browden.mcp.validator import BrowdenAccessRuleSet, BrowdenRuntimeConfiguration
+from browden.mcp.validator.tranco import canonical_host
 from browden.mcp.validator.runtime_configuration import (
     DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE,
     DEFAULT_MAX_BROWSER_SESSIONS,
@@ -716,3 +717,34 @@ def test_runtime_configuration_decides_only_through_its_rule_set():
     assert rc.access_rules.rules_for("click", "shop.test", "/")
     for member in ("read_policy", "denylist", "is_denied", "section", "rules_for"):
         assert not hasattr(rc, member)
+
+
+# -- host canonicalization meets the parser halfway --------------------------
+
+def test_a_unicode_rule_key_matches_the_punycode_host_a_url_resolves_to():
+    # parse_url hands the gate a host in its punycode form (that is what the
+    # browser resolves), so a rule key typed in Unicode has to reduce to the
+    # same thing or it would be silently inert. canonical_host runs the URL
+    # library's own IDNA mapping over keys for exactly this reason.
+    rs = BrowdenAccessRuleSet({"denylist": {"bücher.example": [".*"]}})
+    assert rs.is_denied("xn--bcher-kva.example", "/x")   # as a URL resolves it
+    assert rs.is_denied("bücher.example", "/x")     # and as it was written
+
+
+def test_canonical_host_maps_compatibility_forms_and_percent_encoding():
+    assert canonical_host("ev%69l.example") == "evil.example"
+    assert canonical_host("ｅvil.example") == "evil.example"
+    assert canonical_host("evil.example。x") == "evil.example.x"
+    assert canonical_host("bücher.example") == "xn--bcher-kva.example"
+
+
+def test_canonical_host_leaves_the_special_keys_and_ordinary_hosts_alone():
+    # The wildcard key and the authority-less file:// host must survive the IDNA
+    # mapping untouched, as must every ordinary host.
+    assert canonical_host("*") == "*"
+    assert canonical_host("") == ""
+    for host in ("example.com", "sub.example.co.uk", "127.0.0.1", "localhost",
+                 "xn--80ak6aa92e.com", "my-host_1.example"):
+        assert canonical_host(host) == host
+    assert canonical_host("EVIL.com.") == "evil.com"      # H3, still ours to do
+    assert canonical_host("www.tracker.com") == "tracker.com"

@@ -10,10 +10,9 @@ admitted (special-cased in :func:`validate_url`).
 """
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from urllib.parse import urlparse, urlunparse
-
 from ...common.logger import logger
 from ...common.origin import same_origin
+from ...common.url import parse_url
 from .allowlist import HostRuleMatcher, ReadPolicy
 from .access_rule_set import BrowdenAccessRuleSet
 from .errors import ValidationError
@@ -37,6 +36,13 @@ def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
     is no site to gate, and prepending ``https://`` would mangle it into a bogus
     host. These are matched exactly (see ``_ALWAYS_ALLOWED``).
 
+    **Parsing.** The URL is read with :func:`~browden.common.url.parse_url`, i.e.
+    the way a browser reads it, so the host that is judged is the host that will
+    be fetched and the path that is judged is the path that will be requested. A
+    URL no conforming parser can read is refused: the browser would not load it
+    either, and there is no host to judge. See ``browden/common/url.py`` for the
+    three divergences from ``urllib.parse`` that made this necessary.
+
     **Scheme gate (#70 M2).** For the read policy, only ``https`` is accepted by
     default, so ``file://localhost/etc/passwd`` and ``ftp://…`` can't slip through
     on a permissive host rule. A non-https scheme is allowed only for a host the
@@ -59,9 +65,13 @@ def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
         return url
     if "://" not in url:
         url = "https://" + url
-    p = urlparse(url)
-    scheme = p.scheme.lower()
-    host = p.hostname or ""
+    p = parse_url(url)
+    if p is None:
+        logger.warning(f"URL rejected by the URL parser: {url!r}")
+        raise ValidationError(
+            f"not a URL the browser can load: {url} — refusing")
+    scheme = p.scheme
+    host = p.host
     # Scheme gate: only the read policy carries scheme intent (it exposes
     # override_has_host). A non-https scheme is admitted only for a host the
     # operator explicitly overrode, so a blanket "*": [".*"] does not silently
@@ -76,14 +86,16 @@ def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
             f"explicit website_overrides entry")
     # http(s) et al. must name a host; file:// legitimately has no authority
     # (file:///etc/passwd) and is gated on its path against the allowlist below.
-    if scheme != "file" and not p.netloc:
+    if scheme != "file" and not p.has_host:
         logger.warning(f"URL validation failed: no host in {url!r}")
         raise ValidationError(f"Invalid URL (no host): {url}")
     if not gate.is_allowed(host, p.path, p.query, p.fragment):
-        logger.warning(f"URL blocked by allowlist: {p.hostname}{p.path}")
-        raise ValidationError(f"URL not on allowlist: {p.hostname}{p.path}")
-    logger.info(f"URL allowed: {url!r}")
-    return urlunparse(p)
+        logger.warning(f"URL blocked by allowlist: {host}{p.path}")
+        raise ValidationError(f"URL not on allowlist: {host}{p.path}")
+    logger.info(f"URL allowed: {p.href!r}")
+    # The browser's own serialization, not the caller's spelling: the URL that
+    # was judged is the URL that is handed to the browser.
+    return p.href
 
 
 def ensure_url_allowed(access_rules: BrowdenAccessRuleSet, url: str) -> bool:
@@ -204,12 +216,13 @@ def hidden_frame_selectors(access_rules: BrowdenAccessRuleSet, url: str) -> "tup
     text-event frame), scoped by host and path like every other rule. A denied
     host has no rules to give.
     """
-    p = urlparse(url)
-    host = p.hostname or ""
-    if access_rules.is_denied(host, p.path):
+    p = parse_url(url)
+    if p is None:
+        return ()
+    if access_rules.is_denied(p.host, p.path):
         return ()
     selectors: "list[str]" = []
     for action in ("write-text", "press-key"):
-        for rule in access_rules.rules_for(action, host, p.path, p.query, p.fragment):
+        for rule in access_rules.rules_for(action, p.host, p.path, p.query, p.fragment):
             selectors.extend(rule.hidden_frames)
     return tuple(dict.fromkeys(selectors))

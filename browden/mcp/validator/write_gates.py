@@ -18,12 +18,13 @@ session, which runs it inside the same driver-lock hold that performs the action
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
-from urllib.parse import urlparse
 
 from ...common.key_chord import KeyRefused, parse_key, rule_lists_key, webdriver_special_chars
+from ...common.url import ParsedUrl, parse_url
 from .access_rule_set import BrowdenAccessRuleSet
 from .allowlist import PageRule
 from .errors import ValidationError
+from .read_gates import validate_url
 from .intent import (
     accept_matches,
     classify_anchor_target,
@@ -39,6 +40,20 @@ from .intent import (
 )
 
 
+def _parsed(url: str) -> ParsedUrl:
+    """``url`` as a browser reads it, or a refusal.
+
+    Every gate here goes through this, so the host and page they judge are the
+    ones the browser resolved — never ``urllib``'s different reading of the same
+    string (see ``browden/common/url.py``). A URL no conforming parser can read
+    is refused rather than guessed at.
+    """
+    parsed = parse_url(url)
+    if parsed is None:
+        raise ValidationError(f"not a URL the browser can load: {url} — refusing to act on it")
+    return parsed
+
+
 def check_action_host(access_rules: BrowdenAccessRuleSet, action: str, url: str) -> None:
     """Gate 1 for a write action: denylist veto, then the action's host allowlist.
 
@@ -48,10 +63,10 @@ def check_action_host(access_rules: BrowdenAccessRuleSet, action: str, url: str)
     if either refuses; the caller runs this *before* inspecting the element, so a
     denied host is never even queried.
     """
-    parsed = urlparse(url)
-    host = parsed.hostname or ""
+    parsed = _parsed(url)
+    host = parsed.host
     if access_rules.is_denied(host, parsed.path):
-        raise ValidationError(f"URL on denylist: {parsed.hostname}{parsed.path}")
+        raise ValidationError(f"URL on denylist: {parsed.host}{parsed.path}")
     # Page-scoped: the host must have at least one rule whose page selector
     # matches this exact URL, or the action is refused here — even on a host that
     # authorizes the action on *other* pages.
@@ -101,21 +116,28 @@ def validate_click_target(access_rules: BrowdenAccessRuleSet, url: str,
         raise ValidationError(
             "anchor uses a non-navigational scheme (mailto:/tel:/data:/…) — refusing to click")
     if kind == "nav":
-        t = urlparse(target)
-        if not access_rules.read_policy.is_allowed(t.hostname or "", t.path, t.query, t.fragment):
+        # Through validate_url, not a second hand-rolled read-policy call: the
+        # href is page-supplied, so it must clear every check `navigate` applies
+        # to the same URL — the browser's own parse of it, the scheme gate, and
+        # the allowlist. Calling read_policy.is_allowed directly skipped the
+        # first two.
+        try:
+            validate_url(target, access_rules.read_policy)
+        except ValidationError as e:
             raise ValidationError(
-                f"anchor target {t.hostname or target!r} is not on the read allowlist — refusing to click")
+                f"anchor target {target!r} is not allowed by the read policy "
+                f"({e}) — refusing to click") from None
 
     # Gate 3: the label required for THIS page. A control is authorized when some
     # page rule matching this URL has a label the control's text fully matches
     # ('.*' opts a page into any control). rules_for already excludes non-matching
     # pages, so a label allowed elsewhere on the host does not leak onto this one.
-    p = urlparse(url)
-    rules = access_rules.rules_for("click", p.hostname or "", p.path, p.query, p.fragment)
+    p = _parsed(url)
+    rules = access_rules.rules_for("click", p.host, p.path, p.query, p.fragment)
     if not any(r.label is not None and label_matches(node, r.label) for r in rules):
         raise ValidationError(
             f"control text does not match any click label configured for "
-            f"{p.hostname or ''}{p.path or '/'} — refusing to click")
+            f"{p.host}{p.path or '/'} — refusing to click")
 
 
 def validate_write_text_target(access_rules: BrowdenAccessRuleSet, url: str,
@@ -146,8 +168,8 @@ def _admit_write_text_target(access_rules: BrowdenAccessRuleSet, url: str,
     visible to the snapshot but fails the live check.
     """
     node = _single_node(found, css_selector, "refusing to insert text")
-    p = urlparse(url)
-    rules = access_rules.rules_for("write-text", p.hostname or "", p.path, p.query, p.fragment)
+    p = _parsed(url)
+    rules = access_rules.rules_for("write-text", p.host, p.path, p.query, p.fragment)
 
     def admits(r: PageRule) -> bool:
         return (r.label is not None and field_label_matches(node, r.label)) \
@@ -170,7 +192,7 @@ def _admit_write_text_target(access_rules: BrowdenAccessRuleSet, url: str,
     if not any(admits(r) for r in rules):
         raise ValidationError(
             f"field label does not match any write-text rule for "
-            f"{p.hostname or ''}{p.path or '/'} — refusing to insert text")
+            f"{p.host}{p.path or '/'} — refusing to insert text")
     return False
 
 
@@ -205,8 +227,8 @@ def _admit_press_key_target(access_rules: BrowdenAccessRuleSet, url: str,
     except KeyRefused as e:
         raise ValidationError(f"{e} — refusing to press a key") from None
 
-    p = urlparse(url)
-    rules = access_rules.rules_for("press-key", p.hostname or "", p.path, p.query, p.fragment)
+    p = _parsed(url)
+    rules = access_rules.rules_for("press-key", p.host, p.path, p.query, p.fragment)
 
     def admits(r: PageRule) -> bool:
         return r.label is not None and label_matches(node, r.label) and rule_lists_key(r.keys, chord)
@@ -231,7 +253,7 @@ def _admit_press_key_target(access_rules: BrowdenAccessRuleSet, url: str,
     if not any(admits(r) for r in rules):
         raise ValidationError(
             f"no press-key rule authorizes key {key!r} on this control for "
-            f"{p.hostname or ''}{p.path or '/'} — refusing to press a key")
+            f"{p.host}{p.path or '/'} — refusing to press a key")
     return False
 
 
@@ -419,8 +441,8 @@ def _admit_upload_target(access_rules: BrowdenAccessRuleSet, url: str,
     visibility check would still refuse.
     """
     node = _single_node(found, css_selector, "refusing to upload")
-    p = urlparse(url)
-    rules = access_rules.rules_for("upload-file", p.hostname or "", p.path, p.query, p.fragment)
+    p = _parsed(url)
+    rules = access_rules.rules_for("upload-file", p.host, p.path, p.query, p.fragment)
 
     # Gate 2: the element must be a single, real, visible, non-decoy file input —
     # or, failing visibility alone, one the operator opted in to by id/name or accept.
@@ -447,7 +469,7 @@ def _admit_upload_target(access_rules: BrowdenAccessRuleSet, url: str,
     if not admitting:
         raise ValidationError(
             f"file input does not match any upload-file rule for "
-            f"{p.hostname or ''}{p.path or '/'} — refusing to upload")
+            f"{p.host}{p.path or '/'} — refusing to upload")
     return False, admitting
 
 
@@ -632,8 +654,8 @@ def upload_file_gate(access_rules: BrowdenAccessRuleSet, file_path: str) -> Uplo
         check_action_host(access_rules, "upload-file", url)
         # Before the DOM is read, the most any rule on this page could grant: a
         # file over every one of their caps is refused whatever control it targets.
-        p = urlparse(url)
-        page_rules = access_rules.rules_for("upload-file", p.hostname or "", p.path,
+        p = _parsed(url)
+        page_rules = access_rules.rules_for("upload-file", p.host, p.path,
                                             p.query, p.fragment)
         admitted.admit(*_admit_upload_file(access_rules.allowed_upload_locations, file_path,
                                            max_upload_bytes=access_rules.upload_cap(page_rules)))

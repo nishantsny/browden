@@ -365,7 +365,7 @@ async def test_navigate_tool_validates_then_delegates():
     with patch.object(server._store, "route", return_value=session):
         result = await server.navigate("amazon.com", "pre-h1")
     # normalized by validate_url; the session gates the landing with ``gate``
-    session.navigate.assert_awaited_once_with("https://amazon.com", id="pre-h1", gate=ANY)
+    session.navigate.assert_awaited_once_with("https://amazon.com/", id="pre-h1", gate=ANY)
     assert result["url"] == "https://amazon.com"
     assert result["id"] == "pre-h1"
 
@@ -400,7 +400,7 @@ async def test_navigate_bounces_when_redirect_lands_off_allowlist():
     import browden.mcp.server as server
     importlib.reload(server)
     backend = OnePageBackend("about:blank", {}, redirects={
-        "https://amazon.com": "https://nonexistent-xyz-9876.test/landing"})
+        "https://amazon.com/": "https://nonexistent-xyz-9876.test/landing"})
     with patch.object(server._store, "route", return_value=make_session(backend)):
         result = await server.navigate("amazon.com", TAB)
     assert "error" in result and "allowlist" in result["error"]
@@ -429,7 +429,7 @@ async def test_navigate_bounces_when_landing_on_non_web_scheme():
     # is NOT waved through — it is re-gated like any other landing and bounced.
     import browden.mcp.server as server
     importlib.reload(server)
-    backend = OnePageBackend("about:blank", {}, redirects={"https://amazon.com": "chrome://settings/"})
+    backend = OnePageBackend("about:blank", {}, redirects={"https://amazon.com/": "chrome://settings/"})
     with patch.object(server._store, "route", return_value=make_session(backend)):
         result = await server.navigate("amazon.com", TAB)
     assert "error" in result

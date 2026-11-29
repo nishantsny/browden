@@ -106,7 +106,7 @@ def test_click_label_mismatch_rejected():
 
 def test_click_anchor_off_read_allowlist_rejected():
     node = _anchor("https://evil.example/x")
-    with pytest.raises(ValidationError, match="not on the read allowlist"):
+    with pytest.raises(ValidationError, match="not allowed by the read policy"):
         validate_click_target(_RULES, AMAZON, "a.evil", _found(node))
 
 
@@ -467,7 +467,7 @@ def test_allow_all_still_gates_where_an_anchor_would_navigate():
     scratch = BrowdenRuntimeConfiguration({"profiles": {"/profiles/s": {"allow_all": True}}}).access_rules_for("/profiles/s")
     anchor = {"tag": "a", "id": None, "classes": [],
               "attributes": {"href": "https://unranked.test/x"}, "text": "Go"}
-    with pytest.raises(ValidationError, match="not on the read allowlist"):
+    with pytest.raises(ValidationError, match="not allowed by the read policy"):
         validate_click_target(scratch, "https://google.com/", "a", _found(anchor))
 
 
@@ -1262,3 +1262,72 @@ def test_a_tab_is_refused_in_every_field(tag, attrs):
     with pytest.raises(ValidationError, match="tab"):
         write_text_gate(_NOTES, "abc\tsecret").check_element(
             "https://forms.test/f", "#n", _found(_field_node(tag, **attrs)))
+
+
+# -- gate 2b: the anchor target goes through the full read gate --------------
+
+def test_click_anchor_with_backslash_authority_is_judged_on_its_real_host():
+    # The href is page-supplied, so this needed no agent cooperation. urllib read
+    # the host after the last '@' — amazon.com, allow-listed here — while the
+    # browser ends the authority at the backslash and fetches evil.example. The
+    # gate now judges the host the browser would really reach, and refuses.
+    node = _anchor("https://evil.example\\@amazon.com/", text="Add to cart")
+    with pytest.raises(ValidationError, match="not allowed by the read policy"):
+        validate_click_target(_RULES, AMAZON, "a.x", _found(node))
+
+
+def test_click_anchor_with_a_backslash_that_really_stays_on_the_host_passes():
+    # The other direction, and why the fix is a correct parse rather than a
+    # blanket "refuse any backslash": here the host before the backslash IS the
+    # allow-listed one, so the anchor does go to amazon.com and is allowed.
+    node = _anchor("https://amazon.com\\@evil.example/", text="Add to cart")
+    validate_click_target(_RULES, AMAZON, "a.x", _found(node))  # no raise
+
+
+def test_click_anchor_non_https_target_rejected():
+    # Routing through validate_url means the scheme gate applies to an anchor
+    # too. A host admitted by the "*" wildcard has not opted into plaintext
+    # http, exactly as `navigate` treats the same URL.
+    open_web = BrowdenAccessRuleSet({
+        "read": {"enabled": True, "tranco": {"enabled": False},
+                 "website_overrides": {"*": [".*"]}},
+        "click": {"amazon.com": {"paths": [".*"], "label": ".*"}},
+    })
+    node = _anchor("http://shop.example/x", text="Go")
+    with pytest.raises(ValidationError, match="not allowed by the read policy"):
+        validate_click_target(open_web, AMAZON, "a.x", _found(node))
+
+
+def test_click_anchor_http_target_passes_for_an_explicitly_overridden_host():
+    # The opt-in still works: naming the host in website_overrides is what
+    # re-enables plaintext http, for a click as for a navigate.
+    node = _anchor("http://amazon.com/dp/B09B8V1LZ3", text="Add to cart")
+    validate_click_target(_RULES, AMAZON, "a.x", _found(node))  # no raise
+
+
+def test_click_anchor_relative_and_fragment_hrefs_still_pass():
+    # The ordinary cases, resolved against the page the anchor sits in.
+    for href in ("/dp/B09B8V1LZ3", "#reviews", "?k=echo"):
+        node = _anchor(href, text="Add to cart")
+        validate_click_target(_RULES, AMAZON, "a.x", _found(node))  # no raise
+
+
+def test_click_anchor_unloadable_href_refused():
+    # A href no conforming parser can read is not a navigation target the gate
+    # can judge, so it is refused rather than clicked.
+    node = _anchor("https://ev%5cil.example/x", text="Add to cart")
+    with pytest.raises(ValidationError, match="non-navigational scheme|read policy"):
+        validate_click_target(_RULES, AMAZON, "a.x", _found(node))
+
+
+def test_write_action_page_scope_is_resolved_by_the_browsers_rules():
+    # Gate 1 parses the live URL the same way, so a write rule scoped to one
+    # area of a host is not reachable from another by spelling the path with
+    # backslashes or dot segments.
+    rs = BrowdenAccessRuleSet({
+        "click": {"shop.test": [{"path": ["^/cart/.*"], "label": ".*"}]},
+    })
+    check_action_host(rs, "click", "https://shop.test/cart/item")  # no raise
+    for escape in ("https://shop.test/cart\\../admin", "https://shop.test/cart/../admin"):
+        with pytest.raises(ValidationError, match="no click rule authorizes"):
+            check_action_host(rs, "click", escape)
