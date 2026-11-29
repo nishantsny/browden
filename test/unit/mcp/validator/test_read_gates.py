@@ -346,3 +346,18 @@ def test_dot_segments_and_encoded_dots_are_still_resolved(wildcard):
         == "https://shop.example/checkout"
     assert validate_url("https://shop.example/%2e%2e/checkout", wildcard) \
         == "https://shop.example/checkout"
+
+
+def test_a_scheme_bearing_url_with_no_slashes_is_refused_by_its_own_spelling(wildcard):
+    # `data:text/html,...` has no "://", so the bare-host convenience prepends
+    # https:// and the result is unloadable. It is refused, and the message
+    # quotes what the caller passed rather than the mangled form.
+    with pytest.raises(ValidationError, match=r"not a URL the browser can load: data:text/html"):
+        validate_url("data:text/html,<h1>Hi</h1>", wildcard)
+
+
+def test_a_bare_host_with_a_port_still_works(wildcard):
+    # The reason the prepend is a dumb "://" test: under WHATWG these parse as a
+    # scheme with an empty host, so a parse-first heuristic would refuse them.
+    assert validate_url("localhost:3000", wildcard) == "https://localhost:3000/"
+    assert validate_url("amazon.com:8443/dp/x", wildcard) == "https://amazon.com:8443/dp/x"

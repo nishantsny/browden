@@ -63,13 +63,21 @@ def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
     """
     if url in _ALWAYS_ALLOWED:
         return url
+    # A bare host gets https:// so `navigate("amazon.com")` works. Deliberately a
+    # dumb "://" test rather than "parse it first and prepend only if that fails":
+    # under WHATWG, `localhost:3000` and `amazon.com:8443` parse as a *scheme*
+    # with an empty host, so parse-first would refuse the commonest spellings
+    # there are. The cost is that a scheme-bearing URL with no "//" is mangled
+    # here (`data:text/html,x` -> `https://data:text/html,x`); it is refused
+    # either way, so report the string the caller actually passed.
+    original = url
     if "://" not in url:
         url = "https://" + url
     p = parse_url(url)
     if p is None:
-        logger.warning(f"URL rejected by the URL parser: {url!r}")
+        logger.warning(f"URL rejected by the URL parser: {original!r}")
         raise ValidationError(
-            f"not a URL the browser can load: {url} — refusing")
+            f"not a URL the browser can load: {original} — refusing")
     scheme = p.scheme
     host = p.host
     # Scheme gate: only the read policy carries scheme intent (it exposes
