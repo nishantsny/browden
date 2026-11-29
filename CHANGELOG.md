@@ -7,6 +7,18 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **A backslash in a path no longer evades a path-scoped rule.** Chrome treats
+  a backslash as a path separator for every special scheme, so it requests
+  `/checkout` for `/x\../checkout` — but `_normalize_path` collapsed `.`, `..`
+  and `%2e` only, leaving the backslash spelling unresolved and a denylist entry
+  for `^/checkout` unmatched. The denylist is the layer that wins over
+  everything else, including when reads are disabled, so that is where it
+  mattered most; page-scoped `read` overrides and write-action `path` selectors
+  share the same normalizer. Measured on Chrome 158. `%5c` is deliberately left
+  encoded, because Chrome requests it verbatim rather than reading it as a
+  separator — the same reason `%2f` is left alone.
+
 ## [1.12.0] — 2026-11-29
 
 ### Changed

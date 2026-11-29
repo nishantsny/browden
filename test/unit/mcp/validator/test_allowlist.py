@@ -175,7 +175,7 @@ def test_empty_denylist_denies_nothing():
     assert not BrowdenAccessRuleSet({"denylist": {}}).is_denied("anywhere.test", "/x")
 
 
-# -- M1: path normalization (dot-segments / %2e can't evade path rules) --------
+# -- M1: path normalization (dot-segments / %2e / \ can't evade path rules) ----
 
 def test_denylist_not_evaded_by_dot_segments():
     # Chrome resolves ./ , /../ and %2e before requesting, so a path-scoped
@@ -186,6 +186,46 @@ def test_denylist_not_evaded_by_dot_segments():
     assert rs.is_denied("reddit.com", "/x/../checkout")   # was a bypass
     assert rs.is_denied("reddit.com", "/%2e/checkout")    # was a bypass
     assert rs.is_denied("reddit.com", "/%2E/checkout")    # case-insensitive
+
+
+def test_denylist_not_evaded_by_backslash_segments():
+    # A backslash is a path separator for every special scheme, so Chrome
+    # requests /checkout for all of these. Measured on Chrome 158:
+    # `/a\../LITERAL-PROBE` arrived as `GET /LITERAL-PROBE`.
+    rs = BrowdenAccessRuleSet({"denylist": {"reddit.com": ["^/checkout"]}})
+    assert rs.is_denied("reddit.com", "/x\\../checkout")   # was a bypass
+    assert rs.is_denied("reddit.com", "/\\checkout")       # was a bypass
+    assert rs.is_denied("reddit.com", "/x\\..\\checkout")  # was a bypass
+    assert rs.is_denied("reddit.com", "/.\\checkout")      # was a bypass
+    assert rs.is_denied("reddit.com", "/x/..\\checkout")   # mixed separators
+
+
+def test_percent_encoded_backslash_is_left_encoded():
+    # Chrome does NOT decode %5c in a path — measured on Chrome 158, it
+    # requested `/a%5c../PCT5C-PROBE` verbatim, no dot-segment collapse. So it
+    # must NOT be treated as a separator here either, or browden would diverge
+    # from the browser in the other direction (the same reason %2f is left
+    # alone). A rule written for /checkout therefore does not match it, because
+    # Chrome will not fetch /checkout.
+    rs = BrowdenAccessRuleSet({"denylist": {"reddit.com": ["^/checkout"]}})
+    assert not rs.is_denied("reddit.com", "/a%5c../checkout")
+
+
+def test_path_scoped_allow_not_escaped_by_backslash_segments():
+    rs = BrowdenAccessRuleSet({"read": {"website_overrides": {"example.com": ["^/docs/.*"]}}})
+    assert rs.read_policy.is_allowed("example.com", "/docs/x\\../intro")   # stays /docs/
+    assert not rs.read_policy.is_allowed("example.com", "/docs\\../secret")  # escapes /docs/
+
+
+def test_write_action_page_scope_not_escaped_by_backslash_segments():
+    # The same normalizer backs every page selector, so a write rule scoped to
+    # one area of a host is not reachable from another by spelling the path with
+    # backslashes.
+    rs = BrowdenAccessRuleSet({
+        "click": {"shop.test": [{"path": ["^/cart/.*"], "label": ".*"}]},
+    })
+    assert rs.rules_for("click", "shop.test", "/cart/x\\../item")   # still /cart/
+    assert not rs.rules_for("click", "shop.test", "/cart\\../admin")  # escapes /cart/
 
 
 def test_path_scoped_allow_not_escaped_by_dot_segments():
