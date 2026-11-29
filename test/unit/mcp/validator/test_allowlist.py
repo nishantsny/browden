@@ -3,6 +3,7 @@ from pathlib import Path
 import pytest
 
 from browden.mcp.validator import BrowdenAccessRuleSet, BrowdenRuntimeConfiguration
+from browden.mcp.validator.tranco import canonical_host
 from browden.mcp.validator.runtime_configuration import (
     DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE,
     DEFAULT_MAX_BROWSER_SESSIONS,
@@ -716,3 +717,50 @@ def test_runtime_configuration_decides_only_through_its_rule_set():
     assert rc.access_rules.rules_for("click", "shop.test", "/")
     for member in ("read_policy", "denylist", "is_denied", "section", "rules_for"):
         assert not hasattr(rc, member)
+
+
+def test_denylist_not_bypassed_by_percent_encoded_host():
+    # Chrome percent-decodes a host before resolving it — measured on Chrome 158,
+    # `http://12%37.0.0.1:8731/x` was fetched from 127.0.0.1 — so a denied host
+    # spelled with an encoded character must still be denied. Reachable with the
+    # read allowlist off, or in an allow_all profile with Tranco off, where the
+    # denylist is the only layer left.
+    rs = BrowdenAccessRuleSet({
+        "read": {"enabled": False},
+        "denylist": {"evil.example": [".*"]},
+    })
+    assert rs.is_denied("evil.example", "/x")
+    assert rs.is_denied("ev%69l.example", "/x")       # was a bypass
+    assert rs.is_denied("evil.exampl%65", "/x")       # was a bypass
+    assert rs.is_denied("ev%69l.example.", "/x")      # with the trailing dot too
+    assert not rs.read_policy.is_allowed("ev%69l.example", "/x")   # net: blocked
+
+
+def test_denylist_not_bypassed_by_compatibility_forms():
+    # Chrome applies UTS-46 mapping, which folds fullwidth letters to ASCII and
+    # treats U+3002 / U+FF0E / U+FF61 as label separators. Verified with the
+    # WHATWG parser: `https://ｅvil.com/` resolves to host evil.com and
+    # `https://evil.com。x/` to evil.com.x.
+    rs = BrowdenAccessRuleSet({
+        "read": {"enabled": False},
+        "denylist": {"evil.example": [".*"], "evil.com.x": [".*"]},
+    })
+    assert rs.is_denied("ｅvil.example", "/x")     # fullwidth e, was a bypass
+    assert rs.is_denied("evil．example", "/x")     # fullwidth full stop
+    assert rs.is_denied("evil.com。x", "/x")       # ideographic full stop
+    assert rs.is_denied("evil.com｡x", "/x")       # halfwidth ideographic
+
+
+def test_canonicalization_leaves_an_ordinary_host_alone():
+    # The added steps are no-ops for every host that carries no '%' and no
+    # non-ASCII, which is the overwhelming majority.
+    for host in ("example.com", "sub.example.co.uk", "127.0.0.1", "localhost",
+                 "xn--80ak6aa92e.com", "my-host_1.example"):
+        assert canonical_host(host) == host
+
+
+def test_percent_decoded_host_matches_a_write_action_rule_the_same_way():
+    # Every gate shares the canonicalizer, so an action's host map agrees with
+    # the denylist about what a host is named.
+    rs = BrowdenAccessRuleSet({"click": {"shop.test": {"paths": [".*"], "label": ".*"}}})
+    assert rs.rules_for("click", "sh%6fp.test", "/x")

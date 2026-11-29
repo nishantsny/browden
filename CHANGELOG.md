@@ -7,6 +7,21 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **A host spelled with percent-encoding or a compatibility form no longer
+  evades the denylist.** `canonical_host` lower-cased and dropped a trailing
+  root dot but never percent-decoded, while Chrome decodes a host before
+  resolving it (measured on Chrome 158: `http://12%37.0.0.1/x` was fetched from
+  `127.0.0.1`), so `ev%69l.example` reached a host the denylist named. The same
+  held for the compatibility forms UTS-46 folds — fullwidth `ｅvil.example`, and
+  `evil。example` with an ideographic full stop for the label separator. The
+  canonicalizer now percent-decodes, applies NFKC, and maps the IDNA label
+  separators before comparing. It bit where the denylist is the only layer left
+  — `read.enabled: false`, or an `allow_all` profile with Tranco off — since the
+  popularity check fails closed on an unrecognized spelling. Unicode is still
+  not converted to punycode (that needs a full IDNA implementation); that
+  direction refuses.
+
 ## [1.12.0] — 2026-11-29
 
 ### Changed

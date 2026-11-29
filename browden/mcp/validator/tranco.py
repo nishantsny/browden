@@ -19,8 +19,10 @@ host to its registrable domain via the Public Suffix List and testing it there i
 The check is fully local: no network at request time.
 """
 import gzip
+import unicodedata
 from functools import lru_cache
 from pathlib import Path
+from urllib.parse import unquote
 
 from ...common.logger import logger
 
@@ -32,16 +34,46 @@ DEFAULT_TOP_N = 1_000_000
 DEFAULT_TRANCO_PATH = (Path("~/.browden") / TRANCO_FILENAME).expanduser()
 
 
+# The three characters IDNA treats as label separators besides ``.`` itself.
+# NFKC already folds U+FF0E (fullwidth) and U+FF61 (halfwidth ideographic, via
+# U+3002) toward these, so mapping U+3002 afterwards covers all three.
+_IDNA_LABEL_SEPARATORS = "\u3002"
+
+
 def canonical_host(host: str) -> str:
     """Normalize a host for policy comparison. THE one canonicalizer, shared.
 
-    Strips surrounding whitespace, lower-cases, drops a trailing root dot, and
-    removes a single leading ``www.``. The allowlist/denylist import this too
-    (see ``allowlist.canonical_host``) so every gate compares hosts the way the
-    browser resolves them — in particular ``evil.com.`` must canonicalize to
-    ``evil.com``, or a trailing dot slips a denied host past the denylist while
-    the browser still reaches it (finding H3).
+    Reduces a host the way the browser resolves it, so a rule and a request are
+    compared on the same string. In order: percent-decode, apply NFKC and the
+    IDNA label separators, strip surrounding whitespace, lower-case, drop a
+    trailing root dot, remove a single leading ``www.``.
+
+    The allowlist/denylist import this too (see ``allowlist.canonical_host``) so
+    every gate compares hosts identically. Each step closes a spelling that
+    reaches the same site in Chrome but missed a rule here:
+
+    * **trailing root dot** — ``evil.com.`` must reduce to ``evil.com``, or it
+      slips a denied host past the denylist while the browser still reaches it
+      (finding H3).
+    * **percent-encoding** — Chrome decodes the host before resolving it
+      (measured on Chrome 158: ``http://12%37.0.0.1/x`` was fetched from
+      ``127.0.0.1``), so ``ev%69l.example`` reached a denied host.
+    * **compatibility forms** — Chrome applies UTS-46 mapping, which folds
+      fullwidth and halfwidth forms to ASCII, so ``ｅvil.example`` and
+      ``evil。example`` reached one too.
+
+    NFKC is a close stand-in for UTS-46's mapping table, not a replacement for
+    it: it covers the compatibility forms, and a spelling it does not fold is
+    left as written, which matches no rule — denied for an allow decision, and a
+    narrower gap than before for a deny one. Unicode is also not converted to
+    punycode (that needs a full IDNA implementation and a dependency), so a
+    Unicode-spelled IDN does not match a punycode Tranco entry; that direction
+    fails closed.
     """
+    host = unquote(host.strip())
+    host = unicodedata.normalize("NFKC", host)
+    for separator in _IDNA_LABEL_SEPARATORS:
+        host = host.replace(separator, ".")
     host = host.strip().lower().rstrip(".")
     if host.startswith("www."):
         host = host[4:]
