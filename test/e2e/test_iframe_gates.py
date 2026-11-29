@@ -40,7 +40,11 @@ _INNER = (
     "Move parent</button>"
     "<button id='remover' onclick=\"parent.document.getElementById('child').remove()\">"
     "Remove me</button>"
+    "<button id='self-mover' onclick=\"location.href='{other}/frames/inner'\">"
+    "Move me</button>"
 )
+# A zero-size iframe, as a rich editor's text-event frame is.
+_HIDDEN = "style='width:0;height:0;border:0'"
 _TOP = "<div id='top-only'>TOP</div>"
 _SRCDOC_BODY = "&lt;div id='in-frame'&gt;INSIDE&lt;/div&gt;"
 
@@ -67,6 +71,22 @@ def _pages(other: str) -> "dict[str, str]":
                                 ".innerHTML = \"<div id='in-frame'>INSIDE</div>\";</script>",
         "/frames/sandboxed": _TOP + f'<iframe id="child" sandbox srcdoc="{_SRCDOC_BODY}">'
                                     "</iframe>",
+        # Hidden (zero-size) frames. /frames/hidden-* pages have a rule naming
+        # iframe.editor in hidden_frames; /frames/hidden-plain has none.
+        "/frames/hidden-same": _TOP + f"<iframe id='child' class='editor' {_HIDDEN} "
+                                      "src='/frames/inner'></iframe>",
+        "/frames/hidden-unlisted": _TOP + f"<iframe id='child' class='other' {_HIDDEN} "
+                                          "src='/frames/inner'></iframe>",
+        "/frames/hidden-cross": _TOP + f"<iframe id='child' class='editor' {_HIDDEN} "
+                                       f"src='{other}/frames/inner'></iframe>",
+        "/frames/hidden-plain": _TOP + f"<iframe id='child' class='editor' {_HIDDEN} "
+                                       "src='/frames/inner'></iframe>",
+        "/frames/hidden-blank": _TOP + f"<iframe id='child' class='editor' {_HIDDEN}></iframe>"
+                                       "<script>document.getElementById('child').contentDocument"
+                                       ".body.innerHTML = \"<div id='in-frame'>INSIDE</div>\";</script>",
+        # A frame whose own URL is on the denylist.
+        "/frames/denied": _TOP + "<iframe id='child' src='/frames/denied-inner'></iframe>",
+        "/frames/denied-inner": "<div id='in-frame'>DENIED</div>",
     }
 
 
@@ -109,8 +129,10 @@ def profiles(tmp_path):
     return tuple((tmp_path / f"{name}-profile").resolve() for name in ("plain", "wide"))
 
 
-def _config(plain, wide) -> str:
+def _config(plain, wide, yolo) -> str:
     return (
+        "denylist:\n"
+        "  127.0.0.1: ['^/frames/denied-inner$']\n"
         "read:\n"
         "  enabled: true\n"
         "  tranco: {enabled: false}\n"
@@ -121,14 +143,34 @@ def _config(plain, wide) -> str:
         "click:\n"
         "  127.0.0.1:\n"
         "    - path: ['^/frames/inner$']\n"
-        "      label: '(?i)(inner button|move parent|remove me)'\n"
+        "      label: '(?i)(inner button|move parent|remove me|move me)'\n"
+        # The hidden-frame opt-in for the /frames/hidden-* test pages (not
+        # hidden-plain); a write-text rule carries it, as for a real editor.
+        "write-text:\n"
+        "  127.0.0.1:\n"
+        "    - path: ['^/frames/hidden-(same|unlisted|cross|blank)$']\n"
+        "      label: '.*'\n"
+        "      hidden_frames: ['iframe.editor']\n"
         "profiles:\n"
         f"  {wide}:\n"
         "    read:\n"
         "      website_overrides:\n"
         "        127.0.0.1: ['^/private/.*']\n"
         "        localhost: ['.*']\n"
+        # An allow_all scratch profile: may read both origins and enter any
+        # hidden frame, yet a cross-origin frame stays ignored.
+        f"  {yolo}:\n"
+        "    allow_all: true\n"
+        "    read:\n"
+        "      tranco: {enabled: false}\n"
+        "      website_overrides:\n"
+        "        127.0.0.1: ['.*']\n"
+        "        localhost: ['.*']\n"
     )
+
+
+def _yolo_dir(tmp_path):
+    return (tmp_path / "yolo-profile").resolve()
 
 
 @pytest.fixture
@@ -137,7 +179,7 @@ def frame_server(tmp_path, profiles):
     from mcp_harness import McpServerHarness
 
     allowlist = tmp_path / "allowlist.yaml"
-    allowlist.write_text(_config(*profiles))
+    allowlist.write_text(_config(*profiles, _yolo_dir(tmp_path)))
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     harness = McpServerHarness(cache_dir, allowlist_path=allowlist)
@@ -377,3 +419,101 @@ async def test_a_sandboxed_srcdoc_frame_is_refused(
 
         assert "frame_url" not in await _switch(mcp, tab, "#child")
         await _assert_at_top(mcp, tab)
+
+
+# -- hidden frames: entered only by opt-in, and never cross-origin ---------------
+
+@pytest.mark.asyncio
+async def test_a_hidden_frame_named_by_a_rule_is_entered(frame_server, mcp_client_session, site, profiles):
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, profiles[0], f"{site}/frames/hidden-same")
+        entered = json.loads(await _switch(mcp, tab, "#child"))
+        assert entered["frame_url"] == f"{site}/frames/inner"
+        assert (await _find(mcp, tab, "#in-frame"))["element"]["text"] == "INSIDE"
+
+
+@pytest.mark.asyncio
+async def test_a_hidden_about_blank_frame_inherits_the_parent_and_is_entered(
+        frame_server, mcp_client_session, site, profiles):
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, profiles[0], f"{site}/frames/hidden-blank")
+        entered = json.loads(await _switch(mcp, tab, "#child"))
+        assert entered["frame_url"] == f"{site}/frames/hidden-blank"
+        assert (await _find(mcp, tab, "#in-frame"))["element"]["text"] == "INSIDE"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page", ["hidden-unlisted", "hidden-plain"])
+async def test_a_hidden_frame_no_rule_names_is_refused(
+        frame_server, mcp_client_session, site, profiles, page):
+    # hidden-unlisted: the page's rule names iframe.editor, this frame is
+    # iframe.other. hidden-plain: no rule for the page names any.
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, profiles[0], f"{site}/frames/{page}")
+        refused = await _switch(mcp, tab, "#child")
+        assert "not visible" in refused, refused
+        await _assert_at_top(mcp, tab)
+
+
+@pytest.mark.asyncio
+async def test_a_cross_origin_frame_is_ignored_even_hidden_and_opted_in(
+        frame_server, mcp_client_session, site, profiles):
+    # The wide profile can read the second origin, and the rule names the frame:
+    # only the cross-origin rule keeps the agent out.
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, profiles[1], f"{site}/frames/hidden-cross")
+        refused = await _switch(mcp, tab, "#child")
+        assert "cross-domain frame ignored" in refused, refused
+        await _assert_at_top(mcp, tab)
+        # Nothing inside it is reachable from the top either: the read tools see
+        # the top document only, and so do the write tools.
+        assert "clicked" not in await _call_text(mcp, "click", {"css_selector": "#btn", "id": tab})
+
+
+@pytest.mark.asyncio
+async def test_a_frame_that_navigates_itself_cross_origin_is_lost_on_the_next_action(
+        frame_server, mcp_client_session, site, profiles):
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, profiles[1], f"{site}/frames/same")
+        json.loads(await _switch(mcp, tab, "#child"))
+        assert "clicked" in await _call_text(
+            mcp, "click", {"css_selector": "#self-mover", "id": tab})
+        await asyncio.sleep(2)
+
+        # The frame now holds the second origin's /frames/inner: the next action
+        # (here a click, then a read) is refused and the tab is back at its top.
+        refused = await _call_text(mcp, "click", {"css_selector": "#btn", "id": tab})
+        assert "clicked" not in refused and "gone or has changed" in refused, refused
+        await _assert_at_top(mcp, tab)
+
+
+@pytest.mark.asyncio
+async def test_a_frame_whose_url_is_denied_is_refused(frame_server, mcp_client_session, site, profiles):
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, profiles[1], f"{site}/frames/denied")
+        # The read override covers /frames/*, so only the denylist refuses it (the
+        # read gate words that "not on allowlist").
+        refused = await _switch(mcp, tab, "#child")
+        assert "frame_url" not in refused and "allowlist" in refused.lower(), refused
+        await _assert_at_top(mcp, tab)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("page", ["cross", "hidden-cross"])
+async def test_allow_all_ignores_a_cross_origin_frame_visible_or_hidden(
+        frame_server, mcp_client_session, site, tmp_path, page):
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, _yolo_dir(tmp_path), f"{site}/frames/{page}")
+        refused = await _switch(mcp, tab, "#child")
+        assert "cross-domain frame ignored" in refused, refused
+        await _assert_at_top(mcp, tab)
+        assert "clicked" not in await _call_text(mcp, "click", {"css_selector": "#btn", "id": tab})
+
+
+@pytest.mark.asyncio
+async def test_allow_all_enters_a_hidden_same_origin_frame_no_rule_names(
+        frame_server, mcp_client_session, site, tmp_path):
+    async with mcp_client_session(frame_server) as mcp:
+        tab = await _open(mcp, _yolo_dir(tmp_path), f"{site}/frames/hidden-plain")
+        json.loads(await _switch(mcp, tab, "#child"))
+        assert (await _find(mcp, tab, "#in-frame"))["element"]["text"] == "INSIDE"

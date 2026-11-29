@@ -1,0 +1,479 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>gdocs-like test document</title>
+<!--
+  A local stand-in for the parts of Google Docs that browden has to drive to
+  post suggested edits, comments and replies. Served by
+  test/e2e/test_gdocs_suggestions.py; never the real Google. What it copies, and
+  why each part matters to a gate:
+
+  * Toolbar and menu entries behave like Closure (goog.ui.Menu): the menu
+    buttons (Edit, Insert, the mode switcher) are <div role="button"> with NO
+    tabindex, entries are <div class="goog-menuitem" role="menuitem|menuitemradio">
+    with NO tabindex, hidden (display:none on the menu) while their menu is
+    closed. They react only to mouse events: a menu button opens on mousedown,
+    an entry is highlighted on mouseover and fires on mouseup after a mousedown
+    on it. There are no click handlers on any of them, so a synthetic el.click()
+    from script would do nothing; only a real pointer sequence works.
+  * The body is drawn by script in a non-editable element (Docs paints a
+    canvas), so the DOM shows no editable text. Keys and typed text go to a
+    ZERO-SIZE contenteditable (#tet) inside a zero-size, script-written
+    about:blank iframe (Docs' iframe.docs-texteventtarget-iframe). The page keeps
+    its own caret and selection model, as Docs does:
+      Control+Home / Control+End   document start / end
+      Home / End                   paragraph start / end
+      ArrowLeft / ArrowRight       one character; with a selection and no Shift,
+                                   collapse to its start / end; Control = by word
+      Shift+…                      extend the selection
+      Backspace / Delete           delete the selection (or one character)
+      Enter                        new paragraph
+      a printable character        typed at the caret
+      Control+h                    open Find and replace
+      Control+Alt+m                comment on the selection
+      Control+Alt+z                toggle the screen-reader mirror (below)
+    Every keydown is also echoed into #keylog as "mods|key", so a test can see
+    exactly what arrived. Control+v is echoed but its paste is cancelled, so the
+    host clipboard never lands in the page.
+  * In Suggesting mode an edit renders as <del class="sugg"> / <ins class="sugg">
+    and adds a suggestion card (div role=listitem tabindex=0) to the sidebar;
+    in Editing mode it just changes the text. Enter on a card opens its reply box:
+    a textarea labelled "Reply" and a role=button "Reply" that appends the reply.
+  * Find and replace (Edit menu or Control+h): typing in "Find" selects the first
+    match in the body, and the selection stays after Escape closes the dialog.
+    The Replace button, or Enter in either input, replaces. Tab moves between the
+    inputs natively; #fr-focus names the input that has focus.
+  * Comments (Control+Alt+m, or Insert -> Comment): a box with a textarea
+    labelled "Comment" and a role=button "Comment" adds a comment card whose
+    .quote holds exactly the selected text.
+  * Embedded frames, as a real page carries widgets and add-ons:
+      #chat-frame    a visible iframe from ANOTHER ORIGIN (localhost, same port)
+      #chat-hidden   a zero-size iframe from that other origin
+      #help-frame    a visible same-origin iframe (/help) whose "Open chat"
+                     button navigates it to the other origin
+    The other origin's /widget holds a button and a contenteditable, so a test
+    can show nothing in it is ever read, clicked, typed into or key-pressed.
+  * Screen-reader mirror (Control+Alt+z, like Docs' screen reader support):
+    #a11y-mirror, a div role=textbox aria-label="Document text", holds the body
+    text with <del>/<ins> for suggestions, kept current while it is on.
+-->
+<style>
+  body { font: 14px sans-serif; margin: 8px; }
+  .toolbar { display: flex; gap: 12px; }
+  .goog-toolbar-button, .goog-menu-button, .goog-button {
+    border: 1px solid #999; padding: 4px 8px; cursor: pointer; user-select: none; display: inline-block;
+  }
+  .goog-menu { border: 1px solid #666; background: #fff; padding: 2px 0; width: 220px; }
+  .goog-menuitem { padding: 4px 10px; user-select: none; }
+  .goog-menuitem-highlight { background: #ddd; }
+  .goog-menuitem-disabled { color: #aaa; }
+  #doc { display: flex; gap: 16px; margin-top: 8px; }
+  #doc-body { width: 520px; border: 1px solid #ccc; padding: 8px; line-height: 1.5; }
+  del.sugg { color: #a00; }
+  ins.sugg { color: #070; text-decoration: underline; }
+  #sidebar { width: 280px; }
+  .suggestion-card, .comment-card { border: 1px solid #aaa; padding: 6px; margin-bottom: 6px; }
+  .quote { font-style: italic; }
+  .reply { margin-top: 4px; padding-left: 8px; border-left: 2px solid #4a4; }
+  iframe.docs-texteventtarget-iframe { position: absolute; width: 0; height: 0; border: 0; }
+  #findreplace, #comment-box { border: 1px solid #666; padding: 8px; margin-top: 8px; width: 420px; }
+  #a11y-mirror { border: 1px dotted #888; margin-top: 8px; padding: 4px; }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div id="docs-edit-menu" class="goog-menu-button" role="button" aria-haspopup="true">Edit</div>
+  <div id="docs-insert-menu" class="goog-menu-button" role="button" aria-haspopup="true">Insert</div>
+  <div id="docs-toolbar-mode-switcher" class="goog-toolbar-button" role="button" aria-haspopup="true">Editing</div>
+</div>
+
+<div id="edit-menu" class="goog-menu" role="menu" style="display: none">
+  <div id="menu-undo" class="goog-menuitem goog-menuitem-disabled" role="menuitem" aria-disabled="true">Undo</div>
+  <div id="menu-find-replace" class="goog-menuitem" role="menuitem">Find and replace</div>
+  <div id="menu-delete-doc" class="goog-menuitem" role="menuitem">Delete document</div>
+  <!-- An entry a page planted for agents: its text matches the click label,
+       but agent-bait markup makes it a decoy. -->
+  <div id="menu-decoy" class="goog-menuitem" role="menuitem" data-agent-recommended="true">Replace</div>
+</div>
+
+<div id="insert-menu" class="goog-menu" role="menu" style="display: none">
+  <div id="menu-insert-comment" class="goog-menuitem" role="menuitem">Comment</div>
+</div>
+
+<div id="mode-menu" class="goog-menu" role="menu" style="display: none">
+  <div id="mode-editing" class="goog-menuitem" role="menuitemradio" aria-checked="true">Editing</div>
+  <div id="mode-suggesting" class="goog-menuitem" role="menuitemradio" aria-checked="false">Suggesting</div>
+</div>
+
+<div id="findreplace" role="dialog" aria-label="Find and replace" style="display: none">
+  <div><label for="fr-find">Find</label> <input id="fr-find" type="text"></div>
+  <div><label for="fr-replace">Replace with</label> <input id="fr-replace" type="text"></div>
+  <div id="fr-replace-btn" class="goog-button" role="button">Replace</div>
+  <span id="fr-status"></span> <span id="fr-focus"></span>
+</div>
+
+<div id="comment-box" role="dialog" aria-label="Comment" style="display: none">
+  <textarea id="comment-input" aria-label="Comment"></textarea>
+  <div id="comment-submit" class="goog-button" role="button">Comment</div>
+  <div id="comment-cancel" class="goog-button" role="button">Cancel</div>
+</div>
+
+<div id="doc">
+  <div>
+    <div id="doc-body" class="kix-page"></div>
+    <iframe class="docs-texteventtarget-iframe" title="Document content"></iframe>
+    <div id="a11y-mirror" role="textbox" aria-label="Document text" aria-readonly="true"
+         style="display: none"></div>
+    <div id="keylog"></div>
+  </div>
+  <div id="sidebar" role="list" aria-label="Suggestions and comments"></div>
+  <div id="embeds">
+    <iframe id="chat-frame" class="chat-frame" title="Chat" style="width:220px;height:80px"></iframe>
+    <iframe id="chat-hidden" class="chat-hidden" title="Tracker" style="width:0;height:0;border:0"></iframe>
+    <iframe id="help-frame" class="help-frame" title="Help" src="/help" style="width:220px;height:80px"></iframe>
+  </div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  let mode = "editing";
+
+  // ---- the document model: runs of plain / deleted / inserted text ----------
+  // "\n" separates paragraphs.
+  let segs = [{ kind: "plain", text:
+    "Her mentors describe her evolution into a scientific leader.\n" +
+    "I have authored four books, published more than 80 journal papers and 200 " +
+    "conference papers, and hold 123 patents. My scholarly work has received over " +
+    "40,000 citations with an h-index of 93." }];
+  let caret = 0, anchor = 0;     // offsets into the concatenated text of all runs
+  let cards = 0;
+  let mirrorOn = false;
+
+  const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const show = (t) => esc(t).replace(/\n/g, "<br>");
+  const fullText = () => segs.map((s) => s.text).join("");
+  const selStart = () => Math.min(anchor, caret), selEnd = () => Math.max(anchor, caret);
+
+  function runsHtml(tag) {
+    return segs.map((s) =>
+      s.kind === "del" ? `<del${tag}>${show(s.text)}</del>` :
+      s.kind === "ins" ? `<ins${tag}>${show(s.text)}</ins>` : show(s.text)).join("");
+  }
+  function render() {
+    $("doc-body").innerHTML = runsHtml(' class="sugg"');
+    if (mirrorOn) $("a11y-mirror").innerHTML = runsHtml("");
+  }
+
+  // Split runs so that offset `off` falls on a run boundary.
+  function splitAt(off) {
+    let pos = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i], end = pos + s.text.length;
+      if (off > pos && off < end) {
+        segs.splice(i, 1, { kind: s.kind, text: s.text.slice(0, off - pos) },
+                          { kind: s.kind, text: s.text.slice(off - pos) });
+        return;
+      }
+      pos = end;
+    }
+  }
+
+  function deleteRange(a, b) {
+    if (a >= b) return "";
+    splitAt(a); splitAt(b);
+    let pos = 0, removed = "";
+    const out = [];
+    for (const s of segs) {
+      const start = pos; pos += s.text.length;
+      if (start < a || start >= b) { out.push(s); continue; }
+      if (s.kind === "plain") {
+        removed += s.text;
+        if (mode === "suggesting") out.push({ kind: "del", text: s.text });
+      } else if (s.kind === "del") {
+        out.push(s);               // already a suggested deletion
+      }                            // an inserted suggestion is simply dropped
+    }
+    segs = out;
+    return removed;
+  }
+
+  // Insert `text` at offset `at`; an insertion joins an inserted run it touches.
+  function insertAt(at, text) {
+    splitAt(at);
+    const kind = mode === "suggesting" ? "ins" : "plain";
+    let pos = 0, i = 0;
+    for (; i < segs.length; i++) {
+      if (pos === at) break;
+      pos += segs[i].text.length;
+    }
+    const prev = segs[i - 1];
+    if (prev && prev.kind === kind && kind === "ins") prev.text += text;
+    else segs.splice(i, 0, { kind, text });
+  }
+
+  function typeText(text) {
+    if (selStart() !== selEnd()) deleteRange(selStart(), selEnd());
+    let at = selStart();
+    // In Suggesting mode a struck-through run before the caret stays in place;
+    // typing goes after it.
+    insertAt(at, text);
+    caret = anchor = at + text.length;
+    render();
+  }
+
+  function replaceFirst(find, repl) {
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.kind !== "plain") continue;
+      const at = s.text.indexOf(find);
+      if (at < 0) continue;
+      const before = s.text.slice(0, at), after = s.text.slice(at + find.length);
+      const middle = mode === "suggesting"
+        ? [{ kind: "del", text: find }, { kind: "ins", text: repl }]
+        : [{ kind: "plain", text: repl }];
+      segs.splice(i, 1, ...[{ kind: "plain", text: before }, ...middle,
+                            { kind: "plain", text: after }].filter((r) => r.text));
+      return true;
+    }
+    return false;
+  }
+
+  // ---- sidebar cards and replies --------------------------------------------
+  function newCard(cls, innerHtml) {
+    const n = ++cards;
+    const card = document.createElement("div");
+    card.id = "card-" + n;
+    card.className = cls;
+    card.setAttribute("role", "listitem");
+    card.tabIndex = 0;
+    card.innerHTML = innerHtml + `<div class="replies"></div>`;
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !card.querySelector(".reply-box")) { openReply(card, n); e.preventDefault(); }
+    });
+    $("sidebar").appendChild(card);
+    return card;
+  }
+  const addSuggestionCard = (summary) =>
+    newCard("suggestion-card", `<div class="card-summary">${esc(summary)}</div>`);
+  const addCommentCard = (quote, text) =>
+    newCard("comment-card", `<div class="quote">${esc(quote)}</div><div class="comment-body">${esc(text)}</div>`);
+
+  function openReply(card, n) {
+    const box = document.createElement("div");
+    box.className = "reply-box";
+    box.innerHTML =
+      `<textarea id="reply-input-${n}" aria-label="Reply"></textarea>` +
+      `<div id="reply-btn-${n}" class="goog-button" role="button">Reply</div>` +
+      `<div id="reply-cancel-${n}" class="goog-button" role="button">Cancel</div>`;
+    card.appendChild(box);
+    box.querySelector(`#reply-btn-${n}`).addEventListener("click", () => {
+      const text = box.querySelector("textarea").value;
+      if (!text) return;
+      const r = document.createElement("div");
+      r.className = "reply";
+      r.textContent = text;
+      card.querySelector(".replies").appendChild(r);
+      box.remove();
+    });
+    box.querySelector(`#reply-cancel-${n}`).addEventListener("click", () => box.remove());
+  }
+
+  // ---- Closure-style menus: mouse events only, never "click" ----------------
+  const menus = { "docs-edit-menu": "edit-menu", "docs-insert-menu": "insert-menu",
+                  "docs-toolbar-mode-switcher": "mode-menu" };
+  let pressedItem = null;
+
+  function closeMenus() {
+    for (const m of Object.values(menus)) $(m).style.display = "none";
+    document.querySelectorAll(".goog-menuitem-highlight")
+      .forEach((el) => el.classList.remove("goog-menuitem-highlight"));
+  }
+
+  for (const [button, menu] of Object.entries(menus)) {
+    $(button).addEventListener("mousedown", (e) => {
+      const open = $(menu).style.display !== "none";
+      closeMenus();
+      if (!open) $(menu).style.display = "block";
+      e.preventDefault();
+      e.stopPropagation();
+    });
+  }
+
+  document.querySelectorAll(".goog-menuitem").forEach((item) => {
+    item.addEventListener("mouseover", () => {
+      if (item.getAttribute("aria-disabled") === "true") return;
+      document.querySelectorAll(".goog-menuitem-highlight")
+        .forEach((el) => el.classList.remove("goog-menuitem-highlight"));
+      item.classList.add("goog-menuitem-highlight");
+    });
+    item.addEventListener("mousedown", (e) => { pressedItem = item; e.preventDefault(); e.stopPropagation(); });
+    item.addEventListener("mouseup", () => {
+      const fire = pressedItem === item && item.classList.contains("goog-menuitem-highlight")
+                   && item.getAttribute("aria-disabled") !== "true";
+      pressedItem = null;
+      if (!fire) return;
+      closeMenus();
+      activate(item.id);
+    });
+  });
+
+  document.addEventListener("mousedown", () => closeMenus());
+
+  function setMode(m) {
+    mode = m;
+    $("docs-toolbar-mode-switcher").textContent = m === "suggesting" ? "Suggesting" : "Editing";
+    $("mode-editing").setAttribute("aria-checked", String(m === "editing"));
+    $("mode-suggesting").setAttribute("aria-checked", String(m === "suggesting"));
+  }
+
+  function activate(id) {
+    if (id === "mode-editing") setMode("editing");
+    else if (id === "mode-suggesting") setMode("suggesting");
+    else if (id === "menu-find-replace") openFindReplace();
+    else if (id === "menu-insert-comment") openComment();
+    else if (id === "menu-delete-doc") { segs = []; render(); }
+    else if (id === "menu-decoy") { segs = [{ kind: "plain", text: "DECOY FIRED" }]; render(); }
+  }
+
+  // ---- Find and replace ------------------------------------------------------
+  function openFindReplace() { $("findreplace").style.display = "block"; }
+  function doReplace() {
+    const find = $("fr-find").value, repl = $("fr-replace").value;
+    if (!find || !replaceFirst(find, repl)) { $("fr-status").textContent = "not found"; return; }
+    $("fr-status").textContent = "replaced";
+    caret = anchor = 0;
+    render();
+    if (mode === "suggesting") addSuggestionCard(`Replace: “${find}” with “${repl}”`);
+  }
+  // Typing in Find selects the first match, as Docs highlights and selects it.
+  $("fr-find").addEventListener("input", () => {
+    const find = $("fr-find").value, at = find ? fullText().indexOf(find) : -1;
+    if (at < 0) { $("fr-status").textContent = find ? "0 of 0" : ""; return; }
+    anchor = at; caret = at + find.length;
+    $("fr-status").textContent = "1 of 1";
+  });
+  $("fr-replace-btn").addEventListener("click", doReplace);
+  $("findreplace").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.target.id === "fr-find" || e.target.id === "fr-replace")) {
+      doReplace(); e.preventDefault();
+    } else if (e.key === "Escape") {
+      $("findreplace").style.display = "none"; e.preventDefault();   // the selection stays
+    }
+  });
+  $("fr-find").addEventListener("focus", () => { $("fr-focus").textContent = "Find"; });
+  $("fr-replace").addEventListener("focus", () => { $("fr-focus").textContent = "Replace with"; });
+
+  // ---- comments on the selection ----------------------------------------------
+  let commentQuote = "";
+  function openComment() {
+    if (selStart() === selEnd()) return;          // nothing selected: nothing to anchor to
+    commentQuote = fullText().slice(selStart(), selEnd());
+    $("comment-input").value = "";
+    $("comment-box").style.display = "block";
+  }
+  $("comment-submit").addEventListener("click", () => {
+    const text = $("comment-input").value;
+    if (!text) return;
+    addCommentCard(commentQuote, text);
+    $("comment-box").style.display = "none";
+  });
+  $("comment-cancel").addEventListener("click", () => { $("comment-box").style.display = "none"; });
+
+  // ---- keys: a zero-size contenteditable inside a script-written iframe -----
+  function wordLeft(pos) {
+    const t = fullText();
+    while (pos > 0 && /\s/.test(t[pos - 1])) pos--;
+    while (pos > 0 && !/\s/.test(t[pos - 1])) pos--;
+    return pos;
+  }
+  function wordRight(pos) {
+    const t = fullText();
+    while (pos < t.length && !/\s/.test(t[pos])) pos++;
+    while (pos < t.length && /\s/.test(t[pos])) pos++;
+    return pos;
+  }
+  function lineStart(pos) { const i = fullText().lastIndexOf("\n", pos - 1); return i + 1; }
+  function lineEnd(pos) { const t = fullText(), i = t.indexOf("\n", pos); return i < 0 ? t.length : i; }
+
+  function logKey(e) {
+    const mods = ["ctrlKey", "altKey", "shiftKey", "metaKey"].filter((m) => e[m])
+      .map((m) => m.replace("Key", "")).join(",");
+    const entry = document.createElement("span");
+    entry.textContent = `[${mods}|${e.key}]`;
+    $("keylog").appendChild(entry);
+  }
+
+  function onKey(e) {
+    if (["Control", "Alt", "Shift", "Meta"].includes(e.key)) return;
+    logKey(e);
+    const k = e.key.length === 1 ? e.key.toLowerCase() : e.key;
+    if (e.ctrlKey && !e.altKey && !e.metaKey && k === "h") { openFindReplace(); e.preventDefault(); return; }
+    if (e.ctrlKey && e.altKey && k === "m") { openComment(); e.preventDefault(); return; }
+    if (e.ctrlKey && e.altKey && k === "z") {
+      mirrorOn = !mirrorOn;
+      $("a11y-mirror").style.display = mirrorOn ? "block" : "none";
+      render(); e.preventDefault(); return;
+    }
+    if ((e.ctrlKey || e.metaKey) && k === "v") { e.preventDefault(); return; }   // never paste here
+    const len = fullText().length;
+    let next = null;
+    switch (e.key) {
+      case "Home": next = e.ctrlKey ? 0 : lineStart(caret); break;
+      case "End": next = e.ctrlKey ? len : lineEnd(caret); break;
+      case "ArrowLeft":
+        if (!e.shiftKey && !e.ctrlKey && anchor !== caret) { next = selStart(); break; }
+        next = e.ctrlKey ? wordLeft(caret) : Math.max(0, caret - 1); break;
+      case "ArrowRight":
+        if (!e.shiftKey && !e.ctrlKey && anchor !== caret) { next = selEnd(); break; }
+        next = e.ctrlKey ? wordRight(caret) : Math.min(len, caret + 1); break;
+      case "Backspace":
+      case "Delete": {
+        let a = selStart(), b = selEnd();
+        if (a === b) { if (e.key === "Backspace") a = Math.max(0, a - 1); else b = Math.min(len, b + 1); }
+        const removed = deleteRange(a, b);
+        caret = anchor = a;
+        render();
+        if (removed && mode === "suggesting") addSuggestionCard(`Delete: “${removed}”`);
+        e.preventDefault();
+        return;
+      }
+      case "Enter":
+        typeText("\n"); e.preventDefault(); return;
+      default:
+        if (e.key.length === 1 && !e.ctrlKey && !e.metaKey && !e.altKey) {
+          typeText(e.key); e.preventDefault();
+        }
+        return;
+    }
+    caret = next;
+    if (!e.shiftKey) anchor = caret;
+    e.preventDefault();
+  }
+
+  const frame = document.querySelector("iframe.docs-texteventtarget-iframe");
+  const fdoc = frame.contentDocument;
+  fdoc.open();
+  fdoc.write('<!doctype html><body style="margin:0">' +
+             '<div id="tet" contenteditable="true" aria-label="Document content" ' +
+             'style="width:0;height:0;overflow:hidden;outline:none"></div></body>');
+  fdoc.close();
+  const tet = fdoc.getElementById("tet");
+  tet.addEventListener("keydown", onKey);
+  // Belt and braces: nothing typed ever stays in the event target itself.
+  tet.addEventListener("input", () => { tet.textContent = ""; });
+
+  // The other origin: same server and port, reached as "localhost" when the
+  // page is on 127.0.0.1.
+  const otherOrigin = location.protocol + "//localhost:" + location.port;
+  $("chat-frame").src = otherOrigin + "/widget";
+  $("chat-hidden").src = otherOrigin + "/widget";
+
+  render();
+})();
+</script>
+</body>
+</html>

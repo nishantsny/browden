@@ -25,6 +25,12 @@ The expected shape (see configs/samples/read_only_on_popular_websites.yaml):
                                      #   named by its exact `accept` attribute (whitespace
                                      #   around commas ignored; no regex; no '*' / '*/*');
                                      #   it must be the page's only such input with that value
+        hidden_editor: <bool>        # write-text / press-key only: also admit a
+                                     #   contenteditable the page keeps hidden or zero-size
+                                     #   (an editor's text-event target), never an <input>
+        hidden_frames: [<css selector>]  # write-text / press-key only: switch_to_frame may
+                                     #   enter a hidden / zero-size iframe on these pages
+                                     #   that matches one of these selectors
         max_bytes: <positive int>    # upload-file only: the cap on controls this rule
                                      #   admits, in place of max_upload_bytes (no ceiling;
                                      #   the largest cap among admitting rules wins)
@@ -58,6 +64,7 @@ ReadPolicy.
 import re
 from pathlib import Path
 
+from ...common.key_chord import ANY_KEY, KeyRefused, parse_key
 from ...mcp.validator.allowlist import WRITE_ACTIONS
 
 # Top-level sections that are not write actions, each checked by its own branch.
@@ -130,6 +137,20 @@ def _check_accept(values, where: str) -> None:
                 f"no particular input")
 
 
+def _check_hidden_editor(rule: dict, where: str) -> None:
+    if not isinstance(rule["hidden_editor"], bool):
+        raise ConfigError(f"{where}.hidden_editor: must be true or false")
+
+
+def _check_hidden_frames(value, where: str) -> None:
+    # CSS selectors, matched by the browser against the iframe element itself.
+    if not isinstance(value, list) or not value or not all(isinstance(x, str) and x.strip()
+                                                          for x in value):
+        raise ConfigError(
+            f"{where}.hidden_frames: must be a non-empty list of CSS selectors "
+            f"(e.g. ['iframe.docs-texteventtarget-iframe'])")
+
+
 def _check_hidden_input(rule: dict, where: str) -> None:
     # The opt-in admits a hidden file input only by what the rule names — its
     # id/name (field_ids) or its exact accept value (accept) — so it is
@@ -150,18 +171,25 @@ def _check_positive_int(value, where: str) -> None:
 
 
 def _check_keys(keys, where: str) -> None:
-    # A shape check only: the control-key allowlist (validator.ACTIVATION_KEYS) is
-    # enforced at action time by the press-key gate, which refuses any non-control
-    # key regardless of config — so a typo'd key here just never authorizes; it is
-    # never a way to send a character key.
+    # Each entry must be a key or chord (common.key_chord) or '*' for any. A typo
+    # ('control+h', 'Esc', 'Return', 'Shift + End') would otherwise load fine and
+    # silently authorize nothing, so it fails the load, naming the entry.
     if not isinstance(keys, list) or not keys or not all(isinstance(x, str) and x for x in keys):
         raise ConfigError(
-            f"{where}.keys: must be a non-empty list of control-key names "
-            f"(e.g. ['Enter', 'ArrowDown'])")
+            f"{where}.keys: must be a non-empty list of key names or chords "
+            f"(e.g. ['Enter', 'ArrowDown', 'Shift+ArrowRight'])")
+    for k in keys:
+        if k == ANY_KEY:
+            continue
+        try:
+            parse_key(k)
+        except KeyRefused as e:
+            raise ConfigError(f"{where}.keys: {k!r} is not a key or chord: {e}") from None
 
 
 def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: bool,
-                     allow_keys: bool = False, allow_hidden_input: bool = False) -> None:
+                     allow_keys: bool = False, allow_hidden_input: bool = False,
+                     allow_hidden_editor: bool = False) -> None:
     """Validate one page-rule mapping ``{path, match_on?, label?, field_ids?, keys?, hidden_input?, accept?, max_bytes?}``.
 
     ``want_label`` requires a ``label`` (write actions); when false a ``label`` is
@@ -181,6 +209,8 @@ def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: boo
         allowed.add("keys")
     if allow_hidden_input:
         allowed.update(("hidden_input", "accept", "max_bytes"))
+    if allow_hidden_editor:
+        allowed.update(("hidden_editor", "hidden_frames"))
     unknown = set(rule) - allowed
     if unknown:
         raise ConfigError(f"{where}: unknown keys {sorted(unknown)} (allowed: {', '.join(sorted(allowed))})")
@@ -198,6 +228,10 @@ def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: boo
         _check_accept(rule["accept"], where)
     if "hidden_input" in rule:
         _check_hidden_input(rule, where)
+    if "hidden_editor" in rule:
+        _check_hidden_editor(rule, where)
+    if "hidden_frames" in rule:
+        _check_hidden_frames(rule["hidden_frames"], where)
     if "max_bytes" in rule:
         _check_positive_int(rule["max_bytes"], f"{where}.max_bytes")
 
@@ -316,6 +350,9 @@ def _check_write_action(action, rules, source: str) -> None:
     allow_field_ids = action in ("write-text", "upload-file")
     allow_keys = (action == "press-key")
     allow_hidden_input = (action == "upload-file")
+    # `hidden_editor` (admit a hidden / zero-size contenteditable — a rich
+    # editor's text-event target) is for the two actions that send it input.
+    allow_hidden_editor = action in ("write-text", "press-key")
     for host, rule in rules.items():
         where = f"{source}: {action}.{host}"
         if not isinstance(host, str) or not host:
@@ -330,7 +367,8 @@ def _check_write_action(action, rules, source: str) -> None:
             for i, page_rule in enumerate(rule):
                 _check_page_rule(page_rule, f"{where}[{i}]",
                                  want_label=True, allow_field_ids=allow_field_ids,
-                                 allow_keys=allow_keys, allow_hidden_input=allow_hidden_input)
+                                 allow_keys=allow_keys, allow_hidden_input=allow_hidden_input,
+                                 allow_hidden_editor=allow_hidden_editor)
             continue
         if not isinstance(rule, dict):
             raise ConfigError(
@@ -338,7 +376,8 @@ def _check_write_action(action, rules, source: str) -> None:
                 f"'paths'), or a list of page rules, got {type(rule).__name__}")
         allowed = ["paths", "label"] + (["field_ids"] if allow_field_ids else []) \
             + (["keys"] if allow_keys else []) \
-            + (["hidden_input", "accept", "max_bytes"] if allow_hidden_input else [])
+            + (["hidden_input", "accept", "max_bytes"] if allow_hidden_input else []) \
+            + (["hidden_editor", "hidden_frames"] if allow_hidden_editor else [])
         unknown = set(rule) - set(allowed)
         if unknown:
             raise ConfigError(f"{where}: unknown keys {sorted(unknown)} (allowed: {', '.join(allowed)})")
@@ -352,6 +391,10 @@ def _check_write_action(action, rules, source: str) -> None:
             _check_accept(rule["accept"], where)
         if "hidden_input" in rule:
             _check_hidden_input(rule, where)
+        if "hidden_editor" in rule:
+            _check_hidden_editor(rule, where)
+        if "hidden_frames" in rule:
+            _check_hidden_frames(rule["hidden_frames"], where)
         if "max_bytes" in rule:
             _check_positive_int(rule["max_bytes"], f"{where}.max_bytes")
         _check_label(rule, where)

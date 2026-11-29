@@ -9,11 +9,13 @@ import urllib.request
 from pathlib import Path
 
 from ...common import secret_portal
+from ...common.key_chord import KeyRefused, parse_key, webdriver_special_chars
 from ...common.logger import logger
 from . import cdp
 from ...common.origin import url_origin
 from ...common.tab import TabInfo
 from ...dependencies.selenium import (
+    ActionChains,
     By,
     ChromeOptions,
     InvalidElementStateException,
@@ -64,8 +66,9 @@ function effectiveUrl() {
 _EFFECTIVE_DOCUMENT_URL_JS = _EFFECTIVE_URL_FN + "return effectiveUrl();"
 
 # W3C `key` value -> the Selenium `Keys` constant that dispatches it. Covers
-# exactly the control keys the press-key gate authorizes (validator.ACTIVATION_KEYS);
-# a key that reaches here outside this map is a caller/gate mismatch and raises.
+# exactly the named base keys common.key_chord admits (control keys + the editing
+# keys) and the modifiers; a key that reaches here outside it is a caller/gate
+# mismatch and raises.
 _SELENIUM_KEYS = {
     "Enter": Keys.ENTER,
     "Space": Keys.SPACE,
@@ -79,7 +82,39 @@ _SELENIUM_KEYS = {
     "End": Keys.END,
     "PageUp": Keys.PAGE_UP,
     "PageDown": Keys.PAGE_DOWN,
+    "Backspace": Keys.BACKSPACE,
+    "Delete": Keys.DELETE,
+    "Insert": Keys.INSERT,
+    "Help": Keys.HELP,
+    "Pause": Keys.PAUSE,
+    "Clear": Keys.CLEAR,
+    **{f"F{n}": getattr(Keys, f"F{n}") for n in range(1, 13)},
 }
+_SELENIUM_MODIFIERS = {
+    "Control": Keys.CONTROL,
+    "Alt": Keys.ALT,
+    "Shift": Keys.SHIFT,
+    "Meta": Keys.META,
+}
+
+
+def _selenium_key_sequence(key: str) -> "list[str]":
+    """The ``send_keys`` arguments that press ``key`` (a control key or a chord).
+
+    Parsed by the same :func:`parse_key` the press-key gate judged it with, so a
+    key the gate would refuse never maps to input here either. WebDriver's
+    element-send-keys holds a modifier down from where it appears until the end
+    of the call, so ``[SHIFT, ARROW_RIGHT]`` is one Shift+ArrowRight press and
+    every modifier is released afterwards.
+    """
+    try:
+        chord = parse_key(key)
+    except KeyRefused as e:
+        raise ValueError(f"unsupported key {key!r}: {e}") from None
+    base = chord.base if chord.is_character else _SELENIUM_KEYS.get(chord.base)
+    if base is None:
+        raise ValueError(f"unsupported key {key!r}")
+    return [*(_SELENIUM_MODIFIERS[m] for m in chord.modifiers), base]
 
 
 def _without_fragment(url: str) -> str:
@@ -914,7 +949,10 @@ class SeleniumChromeBackend(WebNavigatorBackend):
 
     # -- frame navigation ---------------------------------------------------
 
-    def enter_frame(self, css_selector: str, check_src, check_landed) -> dict:
+    _MATCHES_JS = "try { return arguments[0].matches(arguments[1]); } catch (e) { return false; }"
+
+    def enter_frame(self, css_selector: str, check_src, check_landed, *,
+                    hidden_frames: "tuple[str, ...]" = ()) -> dict:
         """Switch the focused tab into the iframe at ``css_selector``, gated, or not at all.
 
         ``check_src(src)`` runs before the switch, on the frame's declared target;
@@ -923,6 +961,11 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         throwing — restores the focus this tab had before and re-raises, so the
         driver is never left inside a frame that wasn't admitted. Only then is the
         selector pushed onto the tab's frame path (see ``_replay_frames``).
+
+        The iframe must be displayed, unless the element itself matches one of
+        ``hidden_frames`` (CSS selectors the caller's rules name for this
+        document; ``'*'`` matches any). A hidden frame is a common place for a
+        page to put content the human cannot see, so it is entered only by opt-in.
         """
         drv = self._drv()
         count, tag, src, el = self._selector_script(drv, self._FRAME_TARGET_JS, css_selector)
@@ -931,7 +974,20 @@ class SeleniumChromeBackend(WebNavigatorBackend):
                              "switch_to_frame needs exactly one iframe")
         if tag not in ("iframe", "frame"):
             raise ValueError(f"{css_selector!r} is a <{tag}>, not an iframe/frame")
-        el = self._vet(el)  # visible, enabled, not stale — vetted like a write target
+        # Not stale, enabled, and displayed — or, for a hidden / zero-size frame
+        # (Google Docs' iframe.docs-texteventtarget-iframe), matched by a selector
+        # the rules for this document opted in with. The match is on the element
+        # the browser found, not on the caller's selector string.
+        el = self._vet(el, require_displayed=False)
+        try:
+            displayed = el.is_displayed()
+        except StaleElementReferenceException:
+            raise ValueError("target element left the page before it could be acted on") from None
+        if not displayed and not any(drv.execute_script(self._MATCHES_JS, el, sel)
+                                     for sel in hidden_frames):
+            raise ValueError(
+                "target element is not visible — a hidden frame is entered only when a "
+                "write-text or press-key rule for this page names it in hidden_frames")
         if src:
             check_src(src)
         top_url = drv.current_url  # top-level context URL — unchanged by the switch below
@@ -1060,9 +1116,20 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             "title": drv.title,
         }
 
-    def insert_text_target(self, ref, value: str) -> dict:
+    def insert_text_target(self, ref, value: str, *, hidden: bool = False) -> dict:
         drv = self._drv()
-        el = self._vet(ref)
+        if webdriver_special_chars(value):
+            # The gate refuses these; the primitive is defence in depth.
+            raise ValueError("text contains WebDriver special-key code points")
+        el = self._vet(ref, require_displayed=not hidden)
+        if hidden and not self._displayed(el):
+            # An editor's hidden text-event target: type at the editor's own
+            # caret. No clear() — the editor consumes what lands here, and
+            # clearing it is an edit of its own the editor may act on. A
+            # displayed field takes the ordinary path below even under the
+            # hidden-editor opt-in.
+            self._send_to_hidden_editor(drv, el, [[ch] for ch in value])
+            return {"inserted": True, "value": value, "url": drv.current_url, "title": drv.title}
         try:
             el.clear()
         except InvalidElementStateException:
@@ -1114,23 +1181,131 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             "title": drv.title,
         }
 
-    def press_key_target(self, ref, key: str) -> dict:
+    @staticmethod
+    def _displayed(el) -> bool:
+        try:
+            return el.is_displayed()
+        except StaleElementReferenceException:
+            raise ValueError("target element left the page before it could be acted on") from None
+
+    # Focus `el`, then report whether keys sent now would reach it: the focused
+    # element of this document is `el` (or an editing host inside it), this
+    # document has focus, and every ancestor frame has this frame focused — a
+    # handler that moved focus to the parent page leaves this document's
+    # activeElement on `el`, so the inner check alone would not see it. A
+    # focus/focusin handler runs inside focus() (see _send_to_hidden_editor), so
+    # a page that moves focus away has done so by the time this returns.
+    _FOCUS_AND_CHECK_JS = """
+        const el = arguments[0];
+        if (document.activeElement !== el) el.focus();
+        const a = document.activeElement;
+        if (!(a === el || (a !== null && el.contains(a)))) return false;
+        if (!document.hasFocus()) return false;
+        let w = window;
+        try {
+            while (w !== w.top) {
+                if (w.parent.document.activeElement !== w.frameElement) return false;
+                w = w.parent;
+            }
+        } catch (e) {
+            return false;
+        }
+        return true;
+    """
+
+    @classmethod
+    def _check_focus(cls, drv, el) -> None:
+        if not drv.execute_script(cls._FOCUS_AND_CHECK_JS, el):
+            raise ValueError(
+                "focus moved off the target element — refusing to send keys to an "
+                "element the gate did not judge")
+
+    @classmethod
+    def _send_to_hidden_editor(cls, drv, el, steps: "list[list[str]]") -> None:
+        """Send each key sequence in ``steps`` to the hidden editor ``el``, checking focus first.
+
+        For a hidden editor the gate admitted. Element-send-keys would refuse a
+        zero-size target as not interactable, so keys go to the browser's focused
+        element instead, and each step is sent only after :meth:`_check_focus`
+        confirms that is ``el`` (focusing it if needed). A page's focus handler
+        could otherwise move focus to an element no gate judged (another field,
+        the parent page, another frame) and the text, chord or paste would land
+        there. ``insert_text`` sends one character per step. In a chord the
+        modifiers are pressed first, then focus is checked (and put back on
+        ``el``) again before the base key, so a modifier's keydown handler cannot
+        redirect the base key; if focus cannot be put back, the modifiers are
+        released and nothing else is sent.
+
+        What this does NOT close: the check and the keys are separate driver
+        commands, so a page timer that fires in the few milliseconds between
+        them can still move focus first, and the step in flight would follow it
+        (the next step's check then refuses). The ordinary, displayed path has
+        the same window between its focus() and its keys. Closing it would need
+        input dispatched to an element rather than to "whatever is focused",
+        which the browser does not offer for keyboard input.
+
+        Focus emulation (CDP) is on only for the duration: a window without OS
+        focus (headless, or a headed Chrome behind another window) otherwise
+        defers focus events until the first key arrives, so a page's focus
+        handler would run after the check. It is switched off again afterwards,
+        also on error, so later tools and a human see normal focus behaviour.
+        """
+        modifiers = set(_SELENIUM_MODIFIERS.values())
+        drv.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        try:
+            for seq in steps:
+                mods = [k for k in seq if k in modifiers]
+                rest = [k for k in seq if k not in modifiers]
+                cls._check_focus(drv, el)
+                if mods:
+                    chain = ActionChains(drv)
+                    for k in mods:
+                        chain = chain.key_down(k)
+                    chain.perform()
+                    try:
+                        cls._check_focus(drv, el)
+                    except ValueError:
+                        release = ActionChains(drv)
+                        for k in reversed(mods):
+                            release = release.key_up(k)
+                        release.perform()
+                        raise
+                chain = ActionChains(drv)
+                for k in rest:
+                    chain = chain.send_keys(k)
+                for k in reversed(mods):
+                    chain = chain.key_up(k)
+                chain.perform()
+        finally:
+            try:
+                drv.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": False})
+            except Exception as e:  # noqa: BLE001 — never mask the real outcome
+                logger.info(f"could not switch focus emulation off again: {e}")
+
+    def press_key_target(self, ref, key: str, *, hidden: bool = False) -> dict:
         drv = self._drv()
         try:
             url_before = drv.current_url
         except NoSuchWindowException:
             raise TabNotFoundError("there is no active tab to press a key in") from None
-        el = self._vet(ref)
-        selenium_key = _SELENIUM_KEYS.get(key)
-        if selenium_key is None:
-            # The gate only lets control keys through; anything else is a bug.
-            raise ValueError(f"unsupported key {key!r}")
+        el = self._vet(ref, require_displayed=not hidden)
+        # The gate only lets well-formed keys through; anything else is a bug.
+        sequence = _selenium_key_sequence(key)
+        if hidden and not self._displayed(el):
+            self._send_to_hidden_editor(drv, el, [sequence])
+            _wait_for_title(drv)
+            return {"pressed": True, "key": key, "url_before": url_before,
+                    "url": drv.current_url, "title": drv.title}
         # Focus by reference (not a coordinate click, so no hit-testing — an
         # overlay can't intercept it), then dispatch the key to the now-active
         # element. send_keys targets `el`, which the explicit focus() guarantees is
-        # focused even for non-input controls (a <tr>/<div> a11y widget).
+        # focused even for non-input controls (a <tr>/<div> a11y widget). For a
+        # contenteditable this also keeps the caret: focus() on an element that
+        # already has focus is a no-op, and ChromeDriver moves the caret to the
+        # end only when the element was NOT focused — so a selection built up by
+        # earlier presses survives into this one.
         drv.execute_script("arguments[0].focus();", el)
-        el.send_keys(selenium_key)
+        el.send_keys(*sequence)
         _wait_for_title(drv)
         return {
             "pressed": True,

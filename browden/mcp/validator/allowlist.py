@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
 
+from ...common.key_chord import canonical_key
 from .intent import normalize_accept
 from .popularity import PopularityAllowlist
 from .tranco import canonical_host
@@ -98,15 +99,24 @@ class PageRule:
     match_on: str
     label: "re.Pattern[str] | None" = None
     field_ids: "frozenset[str]" = frozenset()
-    # `press-key` only: the control keys this rule authorizes on its pages (W3C
-    # `key` values, e.g. {"Enter", "ArrowDown"}). Empty for every other action —
-    # and a press-key rule with an empty set authorizes nothing (fail-closed).
+    # `press-key` only: the keys and chords this rule authorizes on its pages, in
+    # canonical form (common.key_chord), e.g. {"Enter", "Shift+ArrowRight"}, or
+    # "*" for any. Empty for every other action — and a press-key rule with an
+    # empty set authorizes nothing (fail-closed).
     keys: "frozenset[str]" = frozenset()
     # `upload-file` only: this rule's `field_ids` also admit a file input the page
     # has hidden (display:none / hidden / aria-hidden) behind its own picker button.
     # False everywhere else, and it never widens what `label` authorizes. It
     # admits by `accept` too.
     hidden_input: bool = False
+    # `write-text` / `press-key` only: also admit a contenteditable the page keeps
+    # hidden or zero-size — a rich editor's text-event target (Google Docs types
+    # into one inside iframe.docs-texteventtarget-iframe). False everywhere else.
+    hidden_editor: bool = False
+    # `write-text` / `press-key` only: CSS selectors naming hidden or zero-size
+    # iframes on this rule's pages that `switch_to_frame` may enter (Docs'
+    # text-event frame). Empty everywhere else; '*' (allow_all) matches any.
+    hidden_frames: "tuple[str, ...]" = ()
     # `upload-file` only: the largest file, in bytes, this rule admits — in place
     # of the config's `max_upload_bytes` for controls it admits (no ceiling; when
     # several rules admit one control, the largest cap wins). None = the default.
@@ -160,12 +170,17 @@ def _page_rule_from_mapping(rule: dict, *, want_label: bool, where: str) -> Page
         raise ValueError(f"{where}: 'label' is only meaningful for a write action")
     field_ids = frozenset(str(x) for x in (rule.get("field_ids") or []))
     # `keys` is only meaningful for the press-key action; other actions never set
-    # it. Parsed generically here (kept as authored strings) — the press-key gate
-    # is what enforces "must be a control key" and "must authorize the pressed key".
-    keys = frozenset(str(k) for k in (rule.get("keys") or []))
+    # it. Stored in canonical chord form (modifier order fixed — see
+    # common.key_chord) so the gate compares like with like. A key press-key would
+    # never send is kept as authored: it can never equal a canonical request, so
+    # it authorizes nothing. The press-key gate is what enforces "must be a
+    # sendable key" and "must authorize the pressed key".
+    keys = frozenset(canonical_key(str(k)) or str(k) for k in (rule.get("keys") or []))
     # Only `is True`: the schema insists on a boolean, and anything else must not
     # read as an opt-in to hidden controls.
     hidden_input = rule.get("hidden_input") is True
+    hidden_editor = rule.get("hidden_editor") is True
+    hidden_frames = tuple(str(x) for x in (rule.get("hidden_frames") or []))
     # A genuine positive int (the schema's shape) or absent; anything else is
     # refused rather than read as some other number.
     max_bytes = rule.get("max_bytes")
@@ -177,6 +192,7 @@ def _page_rule_from_mapping(rule: dict, *, want_label: bool, where: str) -> Page
     accept = frozenset(normalize_accept(str(a)) for a in (rule.get("accept") or []))
     return PageRule(patterns=_as_pattern_tuple(raw), match_on=match_on,
                     label=label, field_ids=field_ids, keys=keys, hidden_input=hidden_input,
+                    hidden_editor=hidden_editor, hidden_frames=hidden_frames,
                     max_bytes=max_bytes, accept=accept)
 
 

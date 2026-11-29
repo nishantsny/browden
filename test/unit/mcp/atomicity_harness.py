@@ -140,7 +140,7 @@ class OnePageBackend:
 
     # -- frames: the real backend's contract (check, switch, check, or roll back) --
 
-    def enter_frame(self, css_selector, check_src, check_landed):
+    def enter_frame(self, css_selector, check_src, check_landed, *, hidden_frames=()):
         frame_url = self.frames.get(self._doc(), {}).get(css_selector)
         if frame_url is None:
             raise ValueError(f"no iframe matches {css_selector!r}")
@@ -178,10 +178,10 @@ class OnePageBackend:
     def click_target(self, ref):
         return {"clicked": True, **self._act("click", ref)}
 
-    def insert_text_target(self, ref, value):
+    def insert_text_target(self, ref, value, *, hidden=False):
         return {"inserted": True, "value": value, **self._act("insert_text", ref)}
 
-    def press_key_target(self, ref, key):
+    def press_key_target(self, ref, key, *, hidden=False):
         return {"pressed": key, **self._act("press_key", ref)}
 
     def upload_file_target(self, ref, file_path, *, hidden=False):

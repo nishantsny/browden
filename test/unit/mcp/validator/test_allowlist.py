@@ -575,11 +575,9 @@ def test_allow_all_permits_every_write_action_on_any_page():
         assert rules, action
         assert any(r.label is not None and r.label.fullmatch("Whatever the control says")
                    for r in rules), action
-    # press-key needs the key in the rule's `keys`; allow_all authorizes the
-    # control keys the gate accepts (and no character keys — that gate is
-    # separate and unmoved).
-    assert "Enter" in scratch.rules_for("press-key", "anything.test", "/")[0].keys
-    assert "a" not in scratch.rules_for("press-key", "anything.test", "/")[0].keys
+    # press-key needs the key in the rule's `keys`; allow_all lists the '*'
+    # wildcard, so every key and chord is authorized (paste included).
+    assert scratch.rules_for("press-key", "anything.test", "/")[0].keys == frozenset({"*"})
 
 
 def test_allow_all_reads_ranked_hosts_but_still_refuses_unranked_ones():

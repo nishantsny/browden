@@ -239,3 +239,31 @@ def test_frame_entry_refuses_non_https_frame_document():
     with pytest.raises(ValidationError, match="scheme not allowed"):
         validate_and_ensure_same_origin("https://app.example.com/p",
                              "http://app.example.com/inner", rp)
+
+
+# -- hidden_frames: which hidden iframes switch_to_frame may enter -------------
+
+def test_hidden_frame_selectors_come_from_the_rules_matching_the_page():
+    from browden.mcp.validator import BrowdenAccessRuleSet, frame_gate, hidden_frame_selectors
+    rules = BrowdenAccessRuleSet({
+        "denylist": {"docs.example": ["^/denied$"]},
+        "read": {"enabled": True, "tranco": {"enabled": False},
+                 "website_overrides": {"docs.example": [".*"]}},
+        "write-text": {"docs.example": [
+            {"path": ["^/doc/A$"], "label": ".*", "hidden_frames": ["iframe.tet"]}]},
+        "press-key": {"docs.example": [
+            {"path": ["^/doc/A$"], "label": ".*", "keys": ["Enter"],
+             "hidden_frames": ["iframe.tet", "iframe.other"]},
+            {"path": ["^/denied$"], "label": ".*", "keys": ["Enter"], "hidden_frames": ["*"]}]},
+    })
+    assert hidden_frame_selectors(rules, "https://docs.example/doc/A") == ("iframe.tet", "iframe.other")
+    assert frame_gate(rules).hidden_frames("https://docs.example/doc/A") == ("iframe.tet", "iframe.other")
+    assert hidden_frame_selectors(rules, "https://docs.example/doc/B") == ()
+    assert hidden_frame_selectors(rules, "https://docs.example/denied") == ()   # denylist wins
+
+
+def test_allow_all_may_enter_any_hidden_frame():
+    from browden.mcp.validator import BrowdenRuntimeConfiguration, hidden_frame_selectors
+    scratch = BrowdenRuntimeConfiguration({"profiles": {"/p/scratch": {
+        "allow_all": True, "read": {"tranco": {"enabled": False}}}}}).access_rules_for("/p/scratch")
+    assert hidden_frame_selectors(scratch, "https://any.test/page") == ("*",)

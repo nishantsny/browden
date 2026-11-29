@@ -19,6 +19,8 @@ checks here are best-effort defence in depth on the cached snapshot.
 import re
 from urllib.parse import urljoin, urlparse
 
+from ...common.key_chord import CONTROL_KEYS
+
 # Attributes a tab uses to steer AI agents — untrustworthy by construction, so an
 # element carrying them is rejected rather than trusted. (See the Amazon tab's
 # decoy controls: data-target-audience="ai-agent", data-agent-recommended, ...)
@@ -31,6 +33,20 @@ _AGENT_BAIT_KEYS = (
 )
 
 _CLICKABLE_INPUT_TYPES = ("submit", "button")
+
+# ARIA widget roles a pointer activates, beyond role="button". These are how
+# script-built menus, listboxes, tab strips and trees mark their entries: a
+# Closure / Google Docs menu entry is a <div role="menuitemradio"> with no
+# tabindex, and it is reachable no other way (no tabindex, so press-key cannot
+# focus it). They carry no more authority than role="button", which any page can
+# already put on any element: a role is page markup either way, so admitting one
+# widens nothing an operator's label regex does not still decide. Everything that
+# says the entry is inert or hostile (aria-disabled, aria-hidden, decoy markup)
+# refuses as for every other control, and the backend's live check refuses an
+# entry inside a menu that is closed (not displayed).
+_CLICKABLE_ARIA_ROLES = (
+    "button", "menuitem", "menuitemradio", "menuitemcheckbox", "option", "tab", "treeitem",
+)
 
 # <input> types a <label> may activate on the agent's behalf. Clicking a label
 # bound to one of these toggles it exactly as a human click would.
@@ -61,16 +77,10 @@ _UPLOADABLE_INPUT_TYPES = ("file",)
 # in the tab order and take keyboard input (an <a> needs an href, handled below).
 _NATIVELY_FOCUSABLE = ("input", "button", "select", "textarea")
 
-# The only keys the `press-key` action may ever send: activation + navigation
-# keys, NEVER character keys. Typing text is `write-text`'s job (gated by field
-# label); routing characters through press-key would be a text-entry channel that
-# skips that gate, so the gate refuses any key outside this set. Names are the
-# W3C UI Events `key` values the operator writes in the allowlist `keys:` list.
-ACTIVATION_KEYS = frozenset({
-    "Enter", "Space", "Tab", "Escape",
-    "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight",
-    "Home", "End", "PageUp", "PageDown",
-})
+# The single activation + navigation keys (W3C UI Events `key` values). Kept as
+# a public name; what press-key may send is any key a rule lists — see
+# ``common.key_chord``.
+ACTIVATION_KEYS = CONTROL_KEYS
 
 
 def _fails_integrity(attrs: dict, *, require_rendered: bool = True) -> bool:
@@ -99,6 +109,23 @@ def _fails_integrity(attrs: dict, *, require_rendered: bool = True) -> bool:
     if require_rendered and "display:none" in str(attrs.get("style", "")).replace(" ", "").lower():
         return True
     return False
+
+
+def _role(attrs: dict) -> str:
+    """The element's ARIA role as a browser reads it: the first token, lower-cased.
+
+    ``role`` is a space-separated fallback list; the browser uses the first token
+    it knows. Taking the first token (rather than any) means a page cannot smuggle
+    a clickable role in behind one that is not.
+    """
+    tokens = str(attrs.get("role") or "").split()
+    return tokens[0].lower() if tokens else ""
+
+
+def _is_contenteditable(attrs: dict) -> bool:
+    """True iff ``contenteditable`` makes the element editable ("", "true", "plaintext-only")."""
+    ce = attrs.get("contenteditable")
+    return ce is not None and ce.lower() in ("", "true", "plaintext-only")
 
 
 def _candidate_labels(node: dict) -> list[str]:
@@ -184,7 +211,9 @@ def is_clickable_control(node: dict) -> bool:
     label permits any). This guard exists to stop the *page* from tricking the
     agent, not to second-guess the operator.
 
-    Accepts ``<button>``, ``role="button"``, ``<input type=submit|button>``,
+    Accepts ``<button>``, an ARIA widget role (``button``, ``menuitem``,
+    ``menuitemradio``, ``menuitemcheckbox``, ``option``, ``tab``, ``treeitem`` —
+    see ``_CLICKABLE_ARIA_ROLES``), ``<input type=submit|button>``,
     ``<a>`` anchors, and a ``<label>`` bound to a radio/checkbox (see
     :func:`is_label_activation`). Anchors *navigate*, so they carry one extra obligation the
     others don't: their href must resolve to a site the read allowlist permits —
@@ -205,7 +234,7 @@ def is_clickable_control(node: dict) -> bool:
 
     # 2. Must be a real, statically-plausible clickable control.
     tag = node.get("tag")
-    is_button = tag == "button" or attrs.get("role") == "button"
+    is_button = tag == "button" or _role(attrs) in _CLICKABLE_ARIA_ROLES
     is_submit = tag == "input" and attrs.get("type", "submit") in _CLICKABLE_INPUT_TYPES
     is_anchor = tag == "a"
     return is_button or is_submit or is_anchor or is_label_activation(node)
@@ -241,6 +270,12 @@ def is_focusable_control(node: dict) -> bool:
     if tag in _NATIVELY_FOCUSABLE:
         return True
     if tag == "a" and "href" in attrs:
+        return True
+    # An editing host is focusable natively: it is where a rich editor (Google
+    # Docs' hidden text-event target, a plain contenteditable body) takes its
+    # keys. Being focusable says nothing about which keys may be sent; the key is
+    # bounded by common.key_chord and must still be listed in a rule.
+    if _is_contenteditable(attrs):
         return True
     # tabindex (any value: "0" tab-order, "-1" programmatic-only, or n) is the
     # page author explicitly marking the element keyboard-focusable.
@@ -319,8 +354,40 @@ def is_fillable_control(node: dict) -> bool:
         return True
     # contenteditable="" / "true" / "plaintext-only" makes any element editable;
     # "false" (or absent) does not.
-    ce = attrs.get("contenteditable")
-    return ce is not None and ce.lower() in ("", "true", "plaintext-only")
+    return _is_contenteditable(attrs)
+
+
+def is_hidden_editor(node: dict) -> bool:
+    """True iff ``node`` is a non-decoy, enabled, writable ``contenteditable``,
+    whether or not the page renders it.
+
+    The target a ``hidden_editor: true`` rule may admit for ``insert_text`` and
+    ``press_key``. A rich editor that paints its own surface (Google Docs draws
+    the body on a canvas) takes keyboard input in an editing host it keeps out of
+    sight: zero-size, offscreen, or ``aria-hidden``, inside
+    ``iframe.docs-texteventtarget-iframe``. The visibility checks the other
+    predicates apply would refuse it, though it is the one place the editor
+    listens.
+
+    So the *rendering* checks are dropped — inline ``display:none``, the ``hidden``
+    attribute, ``aria-hidden`` — and nothing else. Decoy markup, ``disabled`` /
+    ``aria-disabled`` and ``readonly`` / ``aria-readonly`` still refuse. Only an
+    editing host qualifies, never an ``<input>`` or ``<textarea>``: a hidden form
+    field is the classic honeypot, and it is submitted with its form, where text
+    in an editor's event target is consumed by that editor's own script.
+
+    This does not authorize anything by itself; the gate also requires a rule
+    matching this page that opts in with ``hidden_editor: true`` and whose label
+    (or, for ``write-text``, ``field_ids``) admits the element.
+    """
+    if not node:
+        return False
+    attrs = {k: v for k, v in node.get("attributes", {}).items() if k not in ("hidden", "aria-hidden")}
+    if _fails_integrity(attrs, require_rendered=False):
+        return False
+    if "readonly" in attrs or attrs.get("aria-readonly") == "true":
+        return False
+    return _is_contenteditable(attrs)
 
 
 def is_uploadable_control(node: dict, *, allow_hidden: bool = False) -> bool:

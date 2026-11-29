@@ -7,6 +7,128 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **A press-key `keys` entry that is not a key now fails the config load**,
+  naming the entry. Before, `'Esc'`, `'Return'`, `'control+h'` or
+  `'Shift + End'` loaded fine and silently authorized nothing. Write W3C key
+  names and `Mod+Key` chords (`'Escape'`, `'Enter'`, `'Control+h'`,
+  `'Shift+End'`) or `'*'`. Hot reload keeps the last valid config if a save
+  fails this check.
+- **An uppercase letter under a modifier is the lowercase letter plus Shift.**
+  `Control+H` and `Control+Shift+h` are one key, matching what the driver sends.
+- **`insert_text` refuses text containing a WebDriver special-key code point**
+  (U+E000–U+E05D), naming it. The driver presses those as keys (U+E009 is
+  Control, U+E007 is Enter), so a value like `"\ue009v"` would have pasted the
+  host clipboard, or submitted a form, in any field a write-text rule admits,
+  without any press-key rule. This predates this release; it matters now that
+  keys are rule-gated. `press_key` refuses those code points as a key too.
+- **`insert_text` refuses `\t` in any field, and `\n` / `\r` in a
+  single-line `<input>`.** The driver presses them as Tab and Enter: Tab moves
+  focus, so the rest of the text would land in the next field, and Enter
+  submits an `<input>`'s form. Newlines are still typed into a `<textarea>` or
+  an editor. Send Tab and Enter with `press_key`.
+
+### Added
+- **Enough of the Google Docs editor to post suggested edits, inserts, comments
+  and replies: `click` reaches ARIA menu entries, `press_key` sends any key or
+  chord a rule lists, and `hidden_editor: true` admits an editor's hidden
+  text-event target.** On a real Doc every route was refused at element
+  integrity. Menu entries such as "Suggesting" or "Find and replace" are Closure
+  `<div class="goog-menuitem" role="menuitem|menuitemradio">` with no tabindex,
+  so `click` refused them ("not a clickable control") and so did `press_key`
+  ("not a focusable control"). Selecting text in the canvas-drawn body needs
+  Shift+Arrow, but `press_key` sent single control keys only. Docs takes typing
+  in a zero-size contenteditable, which the visibility checks refuse.
+  - `click` accepts the ARIA widget roles `menuitem`, `menuitemradio`,
+    `menuitemcheckbox`, `option`, `tab` and `treeitem` as it accepts
+    `role="button"`, judged on the first `role` token. The same checks apply:
+    one visible, enabled, non-decoy match whose text fully matches the rule's
+    `label`. `aria-disabled`, `aria-hidden`, `display:none`, decoy markup and an
+    entry inside a closed (undisplayed) menu refuse. The click was already a
+    real pointer sequence (pointerdown/mousedown/pointerup/mouseup/click), which
+    is what Closure menus listen for.
+  - `press_key` sends any key or chord: a named key (Enter, the arrows,
+    Backspace, Delete, Insert, F1–F12, …) or one character, under any of
+    `Control`/`Alt`/`Shift`/`Meta` (`Shift+ArrowRight`, `Control+Home`,
+    `Control+Alt+m`, `Control+Alt+z`). It does so **only** when a matching
+    rule's `keys` lists that exact key or chord (modifier order is
+    canonicalized) or lists `'*'`, meaning any keyboard command on that rule's
+    pages. **There is no built-in list of refused keys.** That opens two things
+    an operator must weigh:
+    - a listed character key, or `'*'`, lets `press_key` type text, which
+      bypasses `write-text`'s label gate;
+    - a listed `Control+v` / `Meta+v`, or `'*'`, pastes this machine's
+      clipboard into the page.
+    The owner chose this design.
+  - **Changed: an `allow_all` profile now authorizes every key press**, the same
+    as `keys: ['*']`: characters, editing keys, shortcuts and paste of the host
+    clipboard into any page that profile opens. The owner chose this.
+    Before, it granted the single control keys only. Element integrity, uploads
+    (`allowed_upload_locations`), the scheme gate and the denylist are unchanged.
+  - `hidden_editor: true` on a `write-text` or `press-key` page rule admits a
+    hidden or zero-size `contenteditable` the rule's `label` (or, for
+    write-text, `field_ids`) names: an editor's text-event target, such as Docs'
+    `iframe.docs-texteventtarget-iframe` (reach it with `switch_to_frame`).
+    Only an editing host qualifies, never an `<input>`/`<textarea>`: a hidden
+    form field is the classic honeypot and is submitted with its form. Decoy,
+    disabled and readonly hosts still refuse. `insert_text` types into such a
+    target at the editor's caret without clearing it first. A visible
+    `contenteditable` also counts as focusable for `press_key`.
+  - On the hidden-editor path, keys go to the browser's focused element, so
+    before each step browden checks three things: focus is on the admitted
+    element (or inside it), that document has focus, and every ancestor frame
+    has that frame focused. A page whose focus handler hands focus to another
+    field, or to the parent page, gets nothing. Text goes one character per
+    check. In a chord the modifiers go first and focus is checked again before
+    the base key, so a modifier's keydown handler cannot redirect it.
+    Residual: a page timer that fires between a check and its keys can still
+    move focus for that one step, the same window the ordinary path has.
+    CDP focus emulation is switched on only while those keys are sent and
+    switched off afterwards, also on error. Without it, a window lacking OS
+    focus defers focus events until the first key, after the check. A
+    *displayed* `contenteditable` takes the ordinary path even under
+    `hidden_editor: true`.
+  - `allow_all` also admits hidden editors, consistent with its every-key grant.
+  - `hidden_frames: [<css selector>, …]` on a `write-text` or `press-key` page
+    rule lets `switch_to_frame` enter a hidden or zero-size iframe, on that
+    rule's pages, that matches one of the selectors. Docs' text-event frame is
+    zero-size, and `switch_to_frame` refused it ("target element is not
+    visible"). It still refuses every other hidden frame: a frame the human
+    cannot see is a common way to slip content past them, so entering one is
+    opt-in, scoped by host and path. The selector is matched by the browser
+    against the iframe element itself, not against the agent's selector string.
+    An `allow_all` profile may enter any hidden frame (same-origin only, as
+    below).
+  - **Cross-origin embedded frames are ignored everywhere**, the owner's rule.
+    browden already entered same-origin frames only. It judges the frame's live
+    URL after load through the read gate (allowlist, Tranco, scheme, denylist),
+    treats `about:blank` / `srcdoc` frames as their parent's URL, and re-checks
+    the frame's origin on every later call, returning the tab to its top
+    document if the frame moved. The refusal now reads "cross-domain frame
+    ignored". The boundary is the exact origin (scheme, host, port), not the
+    registrable domain: a frame on another `*.google.com` host inside
+    `docs.google.com` is ignored too, because same-site is not same-author.
+    `allow_all` is not exempt (the owner's decision): such a profile still
+    ignores cross-origin frames, visible or hidden, though it may enter any
+    hidden same-origin one. New e2e cases cover a hidden frame, visible
+    otherwise or cross-origin, a frame that navigates itself cross-origin, an
+    inherited `about:blank` hidden frame, and a denylisted frame URL.
+  - New sample `allow_google_docs_suggestions.yaml`, scoped to one document
+    path, which spells out each workflow. A new e2e runs on a local
+    Google-Docs-like page (`test/e2e/pages/gdocs_like.html`) and drives every
+    step through the MCP tools: switch to Suggesting; Find and replace from the
+    Edit menu or by `Control+h` / `Tab` / `Enter` / `Escape`; select and delete
+    a sentence with chords; insert after an anchor found by Find; add a new
+    first line with `Control+Home` + `Enter`; read the body back through a
+    `Control+Alt+z` screen-reader mirror; comment on a Find selection by
+    `Control+Alt+m` or Insert → Comment; reply on a suggestion card with
+    `Enter`. The refusals it checks leave the page unchanged.
+  - **Proven only on the mock, not on the real Google Docs:** typing into the
+    hidden text-event target, the caret and selection chords there, the Find
+    match staying selected after Escape (no Google documentation found either
+    way), `Control+Alt+m` / `Control+Alt+z`, and the shape of the screen-reader
+    DOM.
+
 ## [1.11.0] — 2026-11-24
 
 ### Added

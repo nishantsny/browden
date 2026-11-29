@@ -9,7 +9,7 @@ not-yet-navigated tab (``about:blank`` or the browser new-tab page) is always
 admitted (special-cased in :func:`validate_url`).
 """
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from urllib.parse import urlparse, urlunparse
 
 from ...common.logger import logger
@@ -144,7 +144,13 @@ def validate_and_ensure_same_origin(
     reads and writes inside a frame are judged by the frame's own URL, each under
     its own gate (the read allowlist, the action's host and element rules). A
     frame the page wrote (``srcdoc``) has its parent's URL, so the parent's rules
-    apply to it. Admitting cross-origin frames is left for later.
+    apply to it. Cross-origin embedded frames are never entered — the owner's
+    rule, for every profile including ``allow_all``: a frame from another origin
+    is the classic way a page embeds content (ads, widgets, third-party
+    injections) whose author is not the site the operator allow-listed. The
+    boundary is the exact origin, not the registrable domain, so a
+    ``docs.google.com`` page does not admit a frame from another
+    ``*.google.com`` host either: same-site is not same-author.
 
     On a raise the caller restores the previous focus (entry) or retreats to the
     top document (ascent); nothing is read or done inside a refused frame.
@@ -153,8 +159,9 @@ def validate_and_ensure_same_origin(
     validate_url(frame_url, gate)  # the landed document must itself be read-allowed
     if not same_origin(top_url, frame_url):
         raise ValidationError(
-            f"cross-origin frame refused (same-origin only): {frame_url!r} is not "
-            f"the same origin as the page {top_url!r}")
+            f"cross-domain frame ignored: {frame_url!r} is cross-origin to the page "
+            f"{top_url!r} — browden enters same-origin frames only, and never reads or "
+            f"acts in another origin's embedded frame (in any profile, allow_all included)")
 
 
 @dataclass(frozen=True)
@@ -170,6 +177,10 @@ class FrameGate:
     check_page: Callable[[str], None]          # (url): the focused document, before descending
     check_src: Callable[[str], None]           # (src): the iframe's declared target, before switching
     check_landed: Callable[[str, str], None]   # (top_url, frame_url): read-allowed + same-origin
+    # (url): CSS selectors naming the hidden / zero-size iframes the document at
+    # `url` may have entered — from the write-text / press-key rules matching it
+    # (`hidden_frames`). Empty by default: a frame that is not displayed is refused.
+    hidden_frames: Callable[[str], "tuple[str, ...]"] = field(default=lambda url: ())
 
 
 def frame_gate(access_rules: BrowdenAccessRuleSet) -> FrameGate:
@@ -179,4 +190,26 @@ def frame_gate(access_rules: BrowdenAccessRuleSet) -> FrameGate:
         check_page=read.check_page,
         check_src=lambda src: validate_url(src, access_rules.read_policy),
         check_landed=lambda top_url, frame_url: validate_and_ensure_same_origin(
-            top_url, frame_url, access_rules.read_policy))
+            top_url, frame_url, access_rules.read_policy),
+        hidden_frames=lambda url: hidden_frame_selectors(access_rules, url))
+
+
+def hidden_frame_selectors(access_rules: BrowdenAccessRuleSet, url: str) -> "tuple[str, ...]":
+    """The ``hidden_frames`` selectors of the write-text / press-key rules matching ``url``.
+
+    A hidden or zero-size iframe is a common place for a page to put content the
+    human cannot see — an injection vector — so ``switch_to_frame`` refuses one by
+    default, and enters it only when a rule for the page it sits in names it.
+    The opt-in lives on the two actions that need it (typing into an editor's
+    text-event frame), scoped by host and path like every other rule. A denied
+    host has no rules to give.
+    """
+    p = urlparse(url)
+    host = p.hostname or ""
+    if access_rules.is_denied(host, p.path):
+        return ()
+    selectors: "list[str]" = []
+    for action in ("write-text", "press-key"):
+        for rule in access_rules.rules_for(action, host, p.path, p.query, p.fragment):
+            selectors.extend(rule.hidden_frames)
+    return tuple(dict.fromkeys(selectors))

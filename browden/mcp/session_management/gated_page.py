@@ -32,7 +32,7 @@ from ...web_navigator.interface import FrameFocusError, InvalidSelectorError, Ta
 from ...web_navigator.soup_cache import SoupCache
 from ..validator.errors import ValidationError
 from ..validator.read_gates import FrameGate, ReadGate
-from ..validator.write_gates import UploadFileGate, WriteGate
+from ..validator.write_gates import EditorGate, UploadFileGate, WriteGate
 
 
 class _Bounced(Exception):
@@ -247,8 +247,12 @@ class GatedPage:
                            f"click: activated {css_selector!r} on tab {self._id}")
 
     def insert_text(self, css_selector: str, value: str, gate: WriteGate) -> dict:
-        return self._write(css_selector, gate, lambda ref: self._backend.insert_text_target(ref, value),
-                           f"insert_text: set {css_selector!r} on tab {self._id}")
+        # Whether the field was admitted as a hidden editor is what the gate's
+        # element check recorded, for the element it judged — see upload_file.
+        return self._write(
+            css_selector, gate,
+            lambda ref: self._backend.insert_text_target(ref, value, hidden=_admitted_hidden(gate)),
+            f"insert_text: set {css_selector!r} on tab {self._id}")
 
     def upload_file(self, css_selector: str, gate: UploadFileGate) -> dict:
         """Set the file input ``css_selector`` to the file ``gate`` admitted.
@@ -270,8 +274,10 @@ class GatedPage:
             survey="input[type=file]")
 
     def press_key(self, css_selector: str, key: str, gate: WriteGate) -> dict:
-        return self._write(css_selector, gate, lambda ref: self._backend.press_key_target(ref, key),
-                           f"press_key: sent {key!r} to {css_selector!r} on tab {self._id}")
+        return self._write(
+            css_selector, gate,
+            lambda ref: self._backend.press_key_target(ref, key, hidden=_admitted_hidden(gate)),
+            f"press_key: sent {key!r} to {css_selector!r} on tab {self._id}")
 
     # -- frame focus ------------------------------------------------------------
 
@@ -296,11 +302,17 @@ class GatedPage:
         The focused document must pass ``gate.check_page``; the backend then
         checks the iframe's declared src (``gate.check_src``) before switching and
         the landed document (``gate.check_landed``: read-allowed + same-origin)
-        after, restoring the previous focus on any failure.
+        after, restoring the previous focus on any failure. The iframe must be
+        displayed unless it matches one of ``gate.hidden_frames`` for the
+        focused document.
         """
         try:
-            gate.check_page(self._backend.document_url())
-            result = self._backend.enter_frame(css_selector, gate.check_src, gate.check_landed)
+            url = self._backend.document_url()
+            gate.check_page(url)
+            # A hidden / zero-size iframe is entered only if a rule for the
+            # document it sits in names it (hidden_frames), judged on this URL.
+            result = self._backend.enter_frame(css_selector, gate.check_src, gate.check_landed,
+                                               hidden_frames=gate.hidden_frames(url))
         except TabNotFoundError:
             raise  # the tab is gone: the session renders the tab-gone envelope
         except BaseException:
@@ -343,3 +355,9 @@ class GatedPage:
             raise
         logger.info(f"switch_to_default_content on tab {self._id}")
         return self._moved(result)
+
+
+def _admitted_hidden(gate: WriteGate) -> bool:
+    """True iff ``gate`` is an :class:`EditorGate` whose element check admitted
+    its target as a hidden editor. Any other gate never waives visibility."""
+    return isinstance(gate, EditorGate) and gate.control.hidden
