@@ -1,52 +1,74 @@
-# browden access policy — suggested edits and replies on ONE Google Doc.
+# browden access policy — suggested edits, comments and replies on ONE Google Doc.
 #
 # LIVE RELOAD: browden re-reads this file about every 10s while it runs, so edits
 # take effect without a restart. A save that doesn't parse (mid-edit, bad YAML) is
 # ignored and the last valid version stays in force.
 #
-# A worked example for a script-built editor. Google Docs needs three things the
+# A worked example for a script-built editor. Google Docs needs things the
 # simpler samples don't:
 #
 #   * `click` on ARIA menu entries. The mode switcher (#docs-toolbar-mode-switcher)
 #     is a <div role="button">, and its menu entries ("Editing", "Suggesting
-#     Edits become suggestions") and the Edit menu's entries ("Find and replace",
-#     …) are Closure <div class="goog-menuitem" role="menuitem|menuitemradio">
-#     with no tabindex. `click` accepts the ARIA widget roles menuitem,
-#     menuitemradio, menuitemcheckbox, option, tab and treeitem as it accepts
-#     role="button", with the same checks: one visible, enabled, non-decoy match
-#     (aria-disabled / aria-hidden / agent-bait markup refuse; an entry in a
-#     closed menu is not displayed and refuses). The click is a real pointer
-#     sequence (pointerdown/mousedown/pointerup/mouseup/click), which is what
-#     Closure menus listen for.
-#   * `press-key` chords and editing keys. The body is painted on a canvas; keys
-#     go to a contenteditable inside `iframe.docs-texteventtarget-iframe`, a
-#     same-origin frame the page writes itself. Selecting text there needs
-#     Shift+Arrow chords and deleting it needs Backspace. Each one is sent only
-#     if a rule lists that exact key or chord in `keys`. Never sendable,
-#     whatever a rule lists: a plain character, a character under Shift or Alt
-#     alone (both type text: that is `insert_text`'s job), and paste
-#     (Control+v / Meta+v, which would put this machine's clipboard into the page).
+#     Edits become suggestions"), the Edit menu's ("Find and replace", …) and the
+#     Insert menu's ("Comment", …) are Closure
+#     <div class="goog-menuitem" role="menuitem|menuitemradio"> with no tabindex.
+#     `click` accepts the ARIA widget roles menuitem, menuitemradio,
+#     menuitemcheckbox, option, tab and treeitem as it accepts role="button",
+#     with the same checks: one visible, enabled, non-decoy match (aria-disabled /
+#     aria-hidden / agent-bait markup refuse; an entry in a closed menu is not
+#     displayed and refuses). The click is a real pointer sequence
+#     (pointerdown/mousedown/pointerup/mouseup/click), which is what Closure
+#     menus listen for.
+#   * The hidden text-event target. The body is painted on a canvas; keys and
+#     typed text go to a contenteditable inside
+#     `iframe.docs-texteventtarget-iframe`, which Docs keeps zero-size and out
+#     of sight, so the usual "visible" checks refuse it. `hidden_editor: true`
+#     on a write-text or press-key rule admits a hidden or zero-size
+#     contenteditable that rule's label names — never an <input>/<textarea>
+#     (a hidden form field is the classic honeypot), and never a decoy,
+#     disabled or readonly one. Enter it with `switch_to_frame`, which enters a
+#     hidden or zero-size iframe only when a write-text / press-key rule for the
+#     page names it in `hidden_frames` (a hidden frame is a common injection
+#     vector, so it is opt-in). Cross-origin frames are never entered.
+#   * `press-key` chords. Each key or chord is sent only if a rule lists it in
+#     `keys` (or lists '*', any keyboard command). There is no built-in list of
+#     refused keys, so think before listing:
+#       - a character key, or '*', lets press_key TYPE TEXT into the focused
+#         control, bypassing write-text's label check;
+#       - 'Control+v' / 'Meta+v', or '*', PASTE THIS MACHINE'S CLIPBOARD into
+#         the page.
+#     The list below holds only navigation, selection, editing keys and the Docs
+#     shortcuts the workflows use — no characters, no paste.
 #   * Everything scoped to one document path. The rules below name a single
 #     document id, so the same authority does not reach any other Doc in the
 #     signed-in account.
 #
-# Two routes to a suggested edit, once the mode switcher reads "Suggesting":
-#   (a) Edit → Find and replace: type the "Find" and "Replace with" inputs
-#       (`insert_text`), then click the dialog's "Replace" button.
-#   (b) `switch_to_frame` into iframe.docs-texteventtarget-iframe, then
-#       `press_key` caret keys + Shift chords on its contenteditable to select,
-#       and Backspace to delete. `switch_to_default_content` to leave.
-# Route (a) without the menu: `press_key` 'Control+h' on the text-event target
-# opens Find and replace; after typing both inputs, 'Enter' in one of them
-# replaces and 'Escape' closes the dialog. The press-key rule below uses
-# label '.*', so it also covers the dialog's inputs.
-# A reply: press Enter on a sidebar card (.docos-anchoreddocoview, tabindex=0)
-# to open its reply box, `insert_text` the reply, click "Reply".
+# Workflows (all keys go to the text-event target unless noted):
+#   switch to Suggesting   click the mode switcher, then "Suggesting".
+#   replace text           Control+h (or Edit → Find and replace); insert_text
+#                          "Find" and "Replace with" (Tab moves between them);
+#                          Enter in an input (or click "Replace"); Escape closes.
+#   insert text            Control+h; insert_text the anchor phrase in "Find" (the
+#                          match becomes the selection); Escape; ArrowRight (or
+#                          End) collapses the caret to its end; insert_text into
+#                          the text-event target. Enter there starts a paragraph;
+#                          Control+Home goes to the very top.
+#   delete text            select with Shift+Arrow chords, then Backspace.
+#   comment on words       select them by Find as above; Control+Alt+m (or
+#                          Insert → Comment); insert_text the "Comment" box;
+#                          click "Comment".
+#   reply to a card        press_key Enter on a sidebar card
+#                          (.docos-anchoreddocoview, tabindex=0); insert_text the
+#                          reply; click "Reply".
+#   read the text          Control+Alt+z turns on Docs' screen reader support,
+#                          which renders the body text into the DOM.
 #
-# Route (b) on the real Google Docs is NOT yet verified live: whether its
-# text-event iframe passes the "visible" checks and how Docs moves its caret
-# under these chords is only known from the local mock in
-# test/e2e/pages/gdocs_like.html. Route (a) uses only controls observed live.
+# NOT verified on the real Google Docs — proven only on the local mock
+# (test/e2e/pages/gdocs_like.html): typing into the hidden text-event target,
+# the caret and selection chords there, the Find match staying selected after
+# Escape, Control+Alt+m / Control+Alt+z, and the shape of the screen-reader
+# DOM. Edit → Find and replace with the Replace button uses only controls
+# observed live.
 #
 # Replace DOCUMENT_ID with the id from the Doc's URL
 # (https://docs.google.com/document/d/<id>/edit).
@@ -68,22 +90,30 @@ click:
       # "Suggesting"); a menu entry's text includes its subtitle, so the regex
       # must cover the whole of it. Anything else on the page (Share, File →
       # Delete, …) is refused.
-      label: '(?is)(edit|(editing|suggesting)\b.*|find and replace|replace|reply|cancel)'
+      label: '(?is)(edit|insert|(editing|suggesting)\b.*|find and replace|replace|comment|reply|cancel)'
 
 write-text:
   docs.google.com:
     - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
-      label: '(?i)(find|replace with|reply)'
+      label: '(?i)(find|replace with|comment|reply)'
+    # The hidden text-event target. '.*' because it has no stable visible label.
+    - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
+      label: '.*'
+      hidden_editor: true
 
 press-key:
   docs.google.com:
-    # The text-event target inside the iframe. The label is matched against
-    # the contenteditable's visible text / aria-label; '.*' here because its
-    # text is whatever is being typed and it has no stable aria-label. Only
-    # the keys listed are sent; each chord is its own grant.
+    # The text-event target, the Find and replace inputs and the sidebar cards.
+    # The label is '.*' because none of them has a stable visible label. Only the
+    # keys listed are sent; each chord is its own grant.
     - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
       label: '.*'
-      keys: ['Home', 'End', 'ArrowLeft', 'ArrowRight',
+      hidden_editor: true
+      # switch_to_frame may enter this zero-size frame on this document only.
+      hidden_frames: ['iframe.docs-texteventtarget-iframe']
+      keys: ['Enter', 'Escape', 'Tab', 'Home', 'End', 'ArrowLeft', 'ArrowRight',
+             'Control+Home', 'Control+End',
              'Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+Home', 'Shift+End',
              'Control+Shift+ArrowLeft', 'Control+Shift+ArrowRight',
-             'Backspace', 'Enter', 'Escape', 'Control+h']
+             'Backspace',
+             'Control+h', 'Control+Alt+m', 'Control+Alt+z']

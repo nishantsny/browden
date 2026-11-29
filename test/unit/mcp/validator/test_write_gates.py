@@ -195,9 +195,9 @@ def test_press_key_non_focusable_rejected():
         validate_press_key_target(_PK, CRONO, "div", _found(div), "Enter")
 
 
-def test_press_key_character_key_rejected():
-    # A character key is never allowed — that's write-text's job.
-    with pytest.raises(ValidationError, match="would type a character"):
+def test_press_key_unlisted_character_key_rejected():
+    # A character key is sent only where a rule lists it (or lists '*').
+    with pytest.raises(ValidationError, match="no press-key rule authorizes"):
         validate_press_key_target(_PK, CRONO, "tr", _found(_row()), "a")
 
 
@@ -232,8 +232,7 @@ _DOCS = BrowdenAccessRuleSet({
              "website_overrides": {"docs.google.com": [".*"]}},
     "press-key": {"docs.google.com": [
         {"path": ["^/document/d/DOC1(/.*)?$"], "label": "(?i)document content",
-         # Written in a non-canonical modifier order on purpose; Control+v is
-         # listed to prove paste is refused regardless of config.
+         # Written in a non-canonical modifier order on purpose.
          "keys": ["End", "Shift+Control+ArrowLeft", "Shift+ArrowLeft", "Backspace",
                   "Control+Alt+m", "Control+v"]},
     ]},
@@ -267,15 +266,105 @@ def test_press_key_unlisted_chord_or_editing_key_is_refused(key):
         validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), key)
 
 
-def test_press_key_paste_is_refused_even_when_listed():
-    with pytest.raises(ValidationError, match="paste"):
-        validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), "Control+v")
+def test_press_key_listed_paste_is_sent():
+    # No built-in refusal: a rule that lists paste gets paste.
+    validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), "Control+v")
 
 
-@pytest.mark.parametrize("key", ["a", "Shift+a", "Alt+e"])
-def test_press_key_character_is_refused_on_an_editor(key):
-    with pytest.raises(ValidationError, match="would type a character"):
+@pytest.mark.parametrize("key", ["a", "Shift+a", "Alt+e", "F5"])
+def test_press_key_unlisted_character_or_named_key_is_refused(key):
+    with pytest.raises(ValidationError, match="no press-key rule authorizes"):
         validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), key)
+
+
+def test_press_key_malformed_key_is_refused():
+    with pytest.raises(ValidationError, match="not a modifier"):
+        validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), "Ctrl+h")
+
+
+_ANY_KEY = BrowdenAccessRuleSet({
+    "read": {"enabled": True, "tranco": {"enabled": False},
+             "website_overrides": {"docs.google.com": [".*"]}},
+    "press-key": {"docs.google.com": [
+        {"path": ["^/document/d/DOC1(/.*)?$"], "label": ".*", "keys": ["*"]},
+    ]},
+})
+
+
+@pytest.mark.parametrize("key", ["a", "Shift+a", "Control+v", "Meta+v", "F5", "Control+Alt+z", "+"])
+def test_press_key_wildcard_rule_sends_any_key(key):
+    validate_press_key_target(_ANY_KEY, DOC1, "#tet", _found(_editor()), key)
+
+
+def test_press_key_wildcard_does_not_leak_to_another_document():
+    with pytest.raises(ValidationError):
+        check_action_host(_ANY_KEY, "press-key", DOC2)
+
+
+# -- hidden_editor: a rich editor's hidden text-event target ------------------
+
+def _hidden_rules(opt_in: bool) -> BrowdenAccessRuleSet:
+    flag = {"hidden_editor": True} if opt_in else {}
+    return BrowdenAccessRuleSet({
+        "read": {"enabled": True, "tranco": {"enabled": False},
+                 "website_overrides": {"docs.google.com": [".*"]}},
+        "write-text": {"docs.google.com": [
+            {"path": ["^/document/d/DOC1(/.*)?$"], "label": "(?i)document content", **flag}]},
+        "press-key": {"docs.google.com": [
+            {"path": ["^/document/d/DOC1(/.*)?$"], "label": "(?i)document content",
+             "keys": ["ArrowRight"], **flag}]},
+    })
+
+
+# The Docs pattern: no text of its own, kept out of sight.
+_HIDDEN_EDITOR = _editor(**{"aria-hidden": "true"})
+
+
+def test_hidden_editor_is_admitted_as_hidden_with_the_opt_in():
+    rules = _hidden_rules(True)
+    assert validate_write_text_target(rules, DOC1, "#tet", _found(_HIDDEN_EDITOR)) is True
+    assert validate_press_key_target(rules, DOC1, "#tet", _found(_HIDDEN_EDITOR), "ArrowRight") is True
+
+
+def test_a_visible_looking_editor_is_still_reported_hidden_under_the_opt_in():
+    # A zero-size host looks visible to the snapshot but fails the live check;
+    # the opt-in must waive that check for it too.
+    rules = _hidden_rules(True)
+    assert validate_write_text_target(rules, DOC1, "#tet", _found(_editor())) is True
+
+
+def test_hidden_editor_is_refused_without_the_opt_in():
+    rules = _hidden_rules(False)
+    with pytest.raises(ValidationError, match="not a fillable text control"):
+        validate_write_text_target(rules, DOC1, "#tet", _found(_HIDDEN_EDITOR))
+    with pytest.raises(ValidationError, match="not a focusable control"):
+        validate_press_key_target(rules, DOC1, "#tet", _found(_HIDDEN_EDITOR), "ArrowRight")
+    # Visible, it is an ordinary field: admitted, not as hidden.
+    assert validate_write_text_target(rules, DOC1, "#tet", _found(_editor())) is False
+
+
+def test_hidden_editor_opt_in_still_needs_the_label_and_the_key():
+    rules = _hidden_rules(True)
+    other = _editor(**{"aria-hidden": "true", "aria-label": "Chat"})
+    with pytest.raises(ValidationError):
+        validate_write_text_target(rules, DOC1, "#x", _found(other))
+    with pytest.raises(ValidationError):
+        validate_press_key_target(rules, DOC1, "#tet", _found(_HIDDEN_EDITOR), "ArrowLeft")
+
+
+@pytest.mark.parametrize("node", [
+    {"tag": "input", "id": None, "classes": [],
+     "attributes": {"type": "text", "aria-label": "Document content", "style": "display:none"},
+     "text": ""},
+    {"tag": "textarea", "id": None, "classes": [],
+     "attributes": {"aria-label": "Document content", "hidden": ""}, "text": ""},
+    _editor(**{"aria-hidden": "true", "data-agent-action": "type"}),
+    _editor(**{"aria-hidden": "true", "aria-readonly": "true"}),
+    _editor(**{"aria-hidden": "true", "aria-disabled": "true"}),
+])
+def test_hidden_editor_opt_in_never_admits_a_hidden_form_field_or_a_decoy(node):
+    with pytest.raises(ValidationError):
+        validate_write_text_target(_hidden_rules(True), DOC1, "#x", _found(node))
 
 
 def test_press_key_chord_does_not_leak_to_another_document():
@@ -337,22 +426,30 @@ def test_allow_all_authorizes_typing_into_a_field_with_no_visible_label():
     validate_write_text_target(_SCRATCH, "https://unlisted.test/form", "#x", _found(node))
 
 
-def test_allow_all_authorizes_a_control_key_but_never_a_character_key():
+@pytest.mark.parametrize("key", ["Enter", "a", "Shift+a", "Control+Shift+ArrowLeft", "Backspace",
+                                 "F5", "Control+v", "Meta+v"])
+def test_allow_all_authorizes_every_key_press(key):
+    # allow_all = keys: ['*'] on every page: chords, characters and paste too.
     node = {"tag": "tr", "id": None, "classes": [], "attributes": {"tabindex": "0"},
             "text": "A row"}
-    validate_press_key_target(_SCRATCH, "https://unlisted.test/list", "tr", _found(node), "Enter")
-    with pytest.raises(ValidationError, match="would type a character"):
-        validate_press_key_target(_SCRATCH, "https://unlisted.test/list", "tr", _found(node), "a")
+    validate_press_key_target(_SCRATCH, "https://unlisted.test/list", "tr", _found(node), key)
 
 
-@pytest.mark.parametrize("key", ["Backspace", "Delete", "Shift+ArrowRight", "Control+h"])
-def test_allow_all_does_not_grant_chords_or_editing_keys(key):
-    # allow_all grants the single control keys only. A chord or an editing key is
-    # always an explicit `keys` entry in a rule, even in a scratch profile.
-    node = {"tag": "div", "id": None, "classes": [], "attributes": {"contenteditable": "true"},
-            "text": ""}
+def test_allow_all_still_runs_the_element_integrity_gate_for_keys():
+    decoy = {"tag": "tr", "id": None, "classes": [],
+             "attributes": {"tabindex": "0", "data-agent-action": "press"}, "text": "A row"}
+    with pytest.raises(ValidationError, match="not a focusable control"):
+        validate_press_key_target(_SCRATCH, "https://unlisted.test/list", "tr", _found(decoy), "a")
+
+
+_NOT_ALLOW_ALL = BrowdenRuntimeConfiguration({"profiles": {"/profiles/plain": {
+    "read": {"tranco": {"enabled": False}}}}}).access_rules_for("/profiles/plain")
+
+
+@pytest.mark.parametrize("key", ["Backspace", "Shift+ArrowRight", "a", "Control+v"])
+def test_a_profile_without_allow_all_or_a_rule_refuses_key_presses(key):
     with pytest.raises(ValidationError, match="no press-key rule authorizes"):
-        validate_press_key_target(_SCRATCH, "https://unlisted.test/doc", "div", _found(node), key)
+        check_action_host(_NOT_ALLOW_ALL, "press-key", "https://unlisted.test/doc")
 
 
 def test_allow_all_does_not_authorize_a_click_on_a_denied_host():

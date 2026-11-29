@@ -81,10 +81,10 @@ async def test_unsupported_key_refused(session):
     blank = await session.new_blank_tab(max_tabs=10)
     page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
 
-    # The backend only maps control keys; a character key never reaches Chrome here
-    # (the MCP gate refuses it earlier too, but the primitive is defence in depth).
+    # A string that is not a key at all never reaches Chrome (the MCP gate
+    # refuses it earlier too; the primitive is defence in depth).
     with pytest.raises(ValueError, match="unsupported key"):
-        await session.press_key("#r1", "a", id=page["id"], gate=OPEN_GATE)
+        await session.press_key("#r1", "NotAKey", id=page["id"], gate=OPEN_GATE)
 
 
 @pytest.mark.asyncio
@@ -120,6 +120,9 @@ CHORD_HTML = """<html><body>
     ("Control+Alt+m", "[ctrlKey,altKey|m]"),
     ("Backspace", "[|Backspace]"),
     ("Delete", "[|Delete]"),
+    ("Shift+a", "[shiftKey|A]"),
+    ("Control+v", "[ctrlKey|v]"),
+    ("F2", "[|F2]"),
 ])
 async def test_chords_and_editing_keys_reach_a_contenteditable_with_their_modifiers(
         session, key, seen):
@@ -134,8 +137,8 @@ async def test_chords_and_editing_keys_reach_a_contenteditable_with_their_modifi
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("key", ["Shift+a", "Control+v", "Insert"])
-async def test_the_backend_refuses_unsendable_keys_too(session, key):
+@pytest.mark.parametrize("key", ["Ctrl+h", "Enterr", "Control+"])
+async def test_the_backend_refuses_malformed_keys_too(session, key):
     blank = await session.new_blank_tab(max_tabs=10)
     page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
     with pytest.raises(ValueError, match="unsupported key"):

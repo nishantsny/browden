@@ -42,7 +42,7 @@ class FrameFakeBackend(FakeBackend):
         self.path: list[str] = []
         self.landed_url = landed_url
 
-    def enter_frame(self, css_selector, check_src, check_landed):
+    def enter_frame(self, css_selector, check_src, check_landed, *, hidden_frames=()):
         self.calls.append(("enter_frame", css_selector))
         check_src(CHILD)
         check_landed(TOP, self.landed_url)  # (the real backend rolls back on a raise)

@@ -14,6 +14,7 @@ from browden.mcp.validator import (
     check_action_host,
     validate_click_target,
     validate_press_key_target,
+    validate_write_text_target,
 )
 
 SAMPLE = (Path(__file__).resolve().parents[3] / "configs" / "samples"
@@ -62,16 +63,35 @@ def test_other_menu_entries_are_refused(rules):
 
 
 @pytest.mark.parametrize("key", ["End", "Shift+ArrowLeft", "Control+Shift+ArrowLeft", "Backspace",
-                                 "Control+h", "Enter", "Escape"])
+                                 "Control+h", "Enter", "Escape", "Tab", "ArrowRight",
+                                 "Control+Home", "Control+Alt+m", "Control+Alt+z"])
 def test_the_selection_keys_pass(rules, key):
     validate_press_key_target(rules, DOC, "#tet", _found(_EDITOR), key)
 
 
-@pytest.mark.parametrize("key, why", [
-    ("a", "would type a character"),
-    ("Control+v", "paste"),
-    ("Delete", "no press-key rule authorizes"),
-])
-def test_what_the_sample_does_not_grant_is_refused(rules, key, why):
-    with pytest.raises(ValidationError, match=why):
+@pytest.mark.parametrize("key", ["a", "Control+v", "Delete"])
+def test_what_the_sample_does_not_grant_is_refused(rules, key):
+    with pytest.raises(ValidationError, match="no press-key rule authorizes"):
         validate_press_key_target(rules, DOC, "#tet", _found(_EDITOR), key)
+
+
+_HIDDEN_EDITOR = {"tag": "div", "id": None, "classes": [],
+                  "attributes": {"contenteditable": "true", "aria-hidden": "true"}, "text": ""}
+
+
+def test_the_hidden_text_event_target_is_admitted_for_typing_and_keys(rules):
+    assert validate_write_text_target(rules, DOC, "#tet", _found(_HIDDEN_EDITOR)) is True
+    assert validate_press_key_target(rules, DOC, "#tet", _found(_HIDDEN_EDITOR), "ArrowRight") is True
+
+
+def test_the_hidden_editor_opt_in_admits_no_hidden_input(rules):
+    hidden_input = {"tag": "input", "id": None, "classes": [],
+                    "attributes": {"type": "text", "aria-hidden": "true"}, "text": ""}
+    with pytest.raises(ValidationError):
+        validate_write_text_target(rules, DOC, "#x", _found(hidden_input))
+
+
+def test_the_sample_names_only_the_text_event_frame_and_only_on_its_document(rules):
+    from browden.mcp.validator import hidden_frame_selectors
+    assert hidden_frame_selectors(rules, DOC) == ("iframe.docs-texteventtarget-iframe",)
+    assert hidden_frame_selectors(rules, OTHER) == ()

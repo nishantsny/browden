@@ -9,7 +9,7 @@ import re
 from pathlib import Path
 
 from .allowlist import WRITE_ACTIONS, HostRuleMatcher, PageRule, ReadPolicy, _coerce_section
-from .intent import ACTIVATION_KEYS
+from ...common.key_chord import ANY_KEY
 from .popularity import PopularityAllowlist
 from .tranco import DEFAULT_TOP_N, canonical_host
 
@@ -21,10 +21,15 @@ from .tranco import DEFAULT_TOP_N, canonical_host
 DEFAULT_MAX_UPLOAD_BYTES = 1024 * 1024
 
 # The rule an `allow_all` set answers every write-action lookup with: any page,
-# any control, and — for press-key — every control key the gate would accept.
+# any control, and — for press-key — any key or chord at all (the '*' wildcard):
+# character keys, editing keys, shortcuts, and Control/Meta+v, which pastes this
+# machine's clipboard into whatever page the profile has open — and any hidden
+# iframe may be entered (the '*' selector). The operator chose that for allow_all
+# profiles; the element-integrity gates still apply.
 # Deliberately NOT a `"*"` read override: see BrowdenAccessRuleSet's `allow_all`.
 _ANY_PAGE_ANY_CONTROL = PageRule(patterns=(re.compile(".*"),), match_on="url",
-                                 label=re.compile(".*"), keys=ACTIVATION_KEYS)
+                                 label=re.compile(".*"), keys=frozenset({ANY_KEY}),
+                                 hidden_frames=("*",))
 
 
 def _merge_host_rules(base: "dict[str, list[PageRule]]",

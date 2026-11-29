@@ -20,7 +20,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
-from ...common.key_chord import KeyRefused, parse_key
+from ...common.key_chord import KeyRefused, parse_key, rule_lists_key
 from .access_rule_set import BrowdenAccessRuleSet
 from .allowlist import PageRule
 from .errors import ValidationError
@@ -32,6 +32,7 @@ from .intent import (
     is_clickable_control,
     is_fillable_control,
     is_focusable_control,
+    is_hidden_editor,
     is_uploadable_control,
     label_matches,
     normalize_accept,
@@ -118,15 +119,44 @@ def validate_click_target(access_rules: BrowdenAccessRuleSet, url: str,
 
 
 def validate_write_text_target(access_rules: BrowdenAccessRuleSet, url: str,
-                               css_selector: str, found: dict) -> None:
+                               css_selector: str, found: dict) -> bool:
+    """Gates 2 and 3 for ``insert_text``; True if the field was admitted as a hidden editor.
+
+    See :func:`_admit_write_text_target`.
+    """
+    return _admit_write_text_target(access_rules, url, css_selector, found)
+
+
+def _admit_write_text_target(access_rules: BrowdenAccessRuleSet, url: str,
+                             css_selector: str, found: dict) -> bool:
     """Gates 2 and 3 for ``insert_text`` — text-control integrity, then label/id.
 
     ``url`` is the tab's live URL; ``found`` is the ``query_selector_all(limit=2)``
     result for ``css_selector``. Raises :class:`ValidationError` on the first
-    failing gate; returns ``None`` when the text entry is authorized.
+    failing gate. When the text entry is authorized, returns whether the field
+    was admitted *as a hidden editor*: the action must then skip the backend's
+    live visibility check (which such a field fails by design) and type at the
+    editor's caret instead of clearing the field first.
+
+    A hidden editor is admitted only by a rule matching this URL that sets
+    ``hidden_editor: true`` and admits the element by its label or ``field_ids``,
+    and only when the element is a writable, non-decoy ``contenteditable``
+    (:func:`intent.is_hidden_editor`). Such a match reports it hidden whether or
+    not its attributes show it: a zero-size or offscreen editing host looks
+    visible to the snapshot but fails the live check.
     """
-    # Gate 2: the element must be a single, real, visible, non-decoy text box.
     node = _single_node(found, css_selector, "refusing to insert text")
+    p = urlparse(url)
+    rules = access_rules.rules_for("write-text", p.hostname or "", p.path, p.query, p.fragment)
+
+    def admits(r: PageRule) -> bool:
+        return (r.label is not None and field_label_matches(node, r.label)) \
+            or field_id_matches(node, r.field_ids)
+
+    if is_hidden_editor(node) and any(r.hidden_editor and admits(r) for r in rules):
+        return True
+
+    # Gate 2: the element must be a single, real, visible, non-decoy text box.
     if not is_fillable_control(node):
         raise ValidationError(
             "selected element is not a fillable text control (or is a "
@@ -137,59 +167,72 @@ def validate_write_text_target(access_rules: BrowdenAccessRuleSet, url: str,
     # label-less box the operator named explicitly, by its exact id/name in that
     # same rule's field_ids. Fail closed: no matching rule => nothing is typed, so
     # a field authorized on another page of the host does not leak onto this one.
-    p = urlparse(url)
-    rules = access_rules.rules_for("write-text", p.hostname or "", p.path, p.query, p.fragment)
-    label_ok = any(r.label is not None and field_label_matches(node, r.label) for r in rules)
-    id_ok = any(field_id_matches(node, r.field_ids) for r in rules)
-    if not (label_ok or id_ok):
+    if not any(admits(r) for r in rules):
         raise ValidationError(
             f"field label does not match any write-text rule for "
             f"{p.hostname or ''}{p.path or '/'} — refusing to insert text")
+    return False
 
 
 def validate_press_key_target(access_rules: BrowdenAccessRuleSet, url: str,
-                              css_selector: str, found: dict, key: str) -> None:
-    """Gates 2, 2b and 3 for ``press-key`` — focusability, sendable key, then label+key.
+                              css_selector: str, found: dict, key: str) -> bool:
+    """Gates 2, 2b and 3 for ``press-key``; True if the target was admitted as a hidden editor.
+
+    See :func:`_admit_press_key_target`.
+    """
+    return _admit_press_key_target(access_rules, url, css_selector, found, key)
+
+
+def _admit_press_key_target(access_rules: BrowdenAccessRuleSet, url: str,
+                            css_selector: str, found: dict, key: str) -> bool:
+    """Gates 2, 2b and 3 for ``press-key`` — focusability, a well-formed key, then label+key.
 
     ``url`` is the tab's live URL; ``found`` is the ``query_selector_all(limit=2)``
     result for ``css_selector``; ``key`` is the W3C ``key`` value, or a
-    ``Mod+Key`` chord, the caller wants to send. Raises :class:`ValidationError` on the first failing gate; returns
-    ``None`` when the key press is authorized. Gate 1 (host + page section) is
-    :func:`check_action_host`, run first by the :class:`WriteGate`, exactly as for ``click``.
+    ``Mod+Key`` chord, the caller wants to send. Raises :class:`ValidationError`
+    on the first failing gate. When the press is authorized, returns whether the
+    target was admitted as a hidden editor (see :func:`_admit_write_text_target`),
+    so the backend skips its live visibility check. Gate 1 (host + page section)
+    is :func:`check_action_host`, run first by the :class:`WriteGate`.
     """
-    # Gate 2: the element must be a single, real, visible, non-decoy *focusable*
-    # control (natively focusable or tabindex) — the keyboard analogue of the
-    # is_clickable_control integrity check.
     node = _single_node(found, css_selector, "refusing to press a key")
-    if not is_focusable_control(node):
-        raise ValidationError(
-            "selected element is not a focusable control (or is a "
-            "hidden/disabled/decoy element) — refusing to press a key")
 
-    # Gate 2b: only a sendable key ever goes through press-key — a control key,
-    # Backspace/Delete, or a modifier chord on one of those or on a Control/Meta
-    # shortcut letter (see common.key_chord). Character keys are refused outright:
-    # typing text is write-text's job (gated by field label), and letting
-    # characters through here would be a text-entry channel that skips it. Paste
-    # is refused too: it would insert this machine's clipboard.
+    # Gate 2b: the key must at least be a key — a named key or one character,
+    # optionally under modifiers (see common.key_chord). There is no built-in
+    # list of refused keys: what may be sent is the rules' decision alone.
     try:
         chord = parse_key(key)
     except KeyRefused as e:
         raise ValidationError(f"{e} — refusing to press a key") from None
 
-    # Gate 3: some page rule matching THIS url must both admit the control (its
-    # visible-text label matches) AND list this exact key or chord. Authority is
-    # per page and per key — a rule that allows Enter on the picker doesn't
-    # thereby allow Escape, Shift+ArrowRight doesn't imply ArrowRight, and one
-    # that allows a control here does not leak onto another page. Both sides are
-    # compared in canonical form, so modifier order in either spelling is moot.
     p = urlparse(url)
     rules = access_rules.rules_for("press-key", p.hostname or "", p.path, p.query, p.fragment)
-    if not any(r.label is not None and label_matches(node, r.label)
-               and chord.canonical in r.keys for r in rules):
+
+    def admits(r: PageRule) -> bool:
+        return r.label is not None and label_matches(node, r.label) and rule_lists_key(r.keys, chord)
+
+    if is_hidden_editor(node) and any(r.hidden_editor and admits(r) for r in rules):
+        return True
+
+    # Gate 2: the element must be a single, real, visible, non-decoy *focusable*
+    # control (natively focusable, contenteditable or tabindex) — the keyboard
+    # analogue of the is_clickable_control integrity check.
+    if not is_focusable_control(node):
+        raise ValidationError(
+            "selected element is not a focusable control (or is a "
+            "hidden/disabled/decoy element) — refusing to press a key")
+
+    # Gate 3: some page rule matching THIS url must both admit the control (its
+    # visible-text label matches) AND list this exact key or chord, or '*'.
+    # Authority is per page and per key — a rule that allows Enter on the picker
+    # doesn't thereby allow Escape, Shift+ArrowRight doesn't imply ArrowRight, and
+    # one that allows a control here does not leak onto another page. Both sides
+    # are compared in canonical form, so modifier order in either spelling is moot.
+    if not any(admits(r) for r in rules):
         raise ValidationError(
             f"no press-key rule authorizes key {key!r} on this control for "
             f"{p.hostname or ''}{p.path or '/'} — refusing to press a key")
+    return False
 
 
 def resolve_upload_path(file_path: str) -> Path:
@@ -493,20 +536,38 @@ def click_gate(access_rules: BrowdenAccessRuleSet) -> WriteGate:
             access_rules, url, css_selector, found))
 
 
-def write_text_gate(access_rules: BrowdenAccessRuleSet) -> WriteGate:
+@dataclass(frozen=True)
+class EditorGate(WriteGate):
+    """A :class:`WriteGate` for ``insert_text`` / ``press_key`` that records
+    whether its element check admitted the target as a hidden editor.
+
+    The backend skips its live visibility check only for the element the gate
+    judged and admitted as hidden, never on its own say-so (like
+    :class:`UploadFileGate`'s :class:`AdmittedControl`).
+    """
+    control: AdmittedControl = field(default_factory=AdmittedControl)
+
+
+def write_text_gate(access_rules: BrowdenAccessRuleSet) -> EditorGate:
     """The ``insert_text`` gates, bound to ``access_rules``."""
-    return WriteGate(
-        check_page=lambda url: check_action_host(access_rules, "write-text", url),
-        check_element=lambda url, css_selector, found: validate_write_text_target(
-            access_rules, url, css_selector, found))
+    control = AdmittedControl()
+
+    def check_element(url: str, css_selector: str, found: dict) -> None:
+        control.hidden = _admit_write_text_target(access_rules, url, css_selector, found)
+
+    return EditorGate(check_page=lambda url: check_action_host(access_rules, "write-text", url),
+                      check_element=check_element, control=control)
 
 
-def press_key_gate(access_rules: BrowdenAccessRuleSet, key: str) -> WriteGate:
+def press_key_gate(access_rules: BrowdenAccessRuleSet, key: str) -> EditorGate:
     """The ``press_key`` gates for ``key``, bound to ``access_rules``."""
-    return WriteGate(
-        check_page=lambda url: check_action_host(access_rules, "press-key", url),
-        check_element=lambda url, css_selector, found: validate_press_key_target(
-            access_rules, url, css_selector, found, key))
+    control = AdmittedControl()
+
+    def check_element(url: str, css_selector: str, found: dict) -> None:
+        control.hidden = _admit_press_key_target(access_rules, url, css_selector, found, key)
+
+    return EditorGate(check_page=lambda url: check_action_host(access_rules, "press-key", url),
+                      check_element=check_element, control=control)
 
 
 def upload_file_gate(access_rules: BrowdenAccessRuleSet, file_path: str) -> UploadFileGate:

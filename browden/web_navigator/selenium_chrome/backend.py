@@ -15,6 +15,7 @@ from . import cdp
 from ...common.origin import url_origin
 from ...common.tab import TabInfo
 from ...dependencies.selenium import (
+    ActionChains,
     By,
     ChromeOptions,
     InvalidElementStateException,
@@ -83,6 +84,11 @@ _SELENIUM_KEYS = {
     "PageDown": Keys.PAGE_DOWN,
     "Backspace": Keys.BACKSPACE,
     "Delete": Keys.DELETE,
+    "Insert": Keys.INSERT,
+    "Help": Keys.HELP,
+    "Pause": Keys.PAUSE,
+    "Clear": Keys.CLEAR,
+    **{f"F{n}": getattr(Keys, f"F{n}") for n in range(1, 13)},
 }
 _SELENIUM_MODIFIERS = {
     "Control": Keys.CONTROL,
@@ -943,7 +949,10 @@ class SeleniumChromeBackend(WebNavigatorBackend):
 
     # -- frame navigation ---------------------------------------------------
 
-    def enter_frame(self, css_selector: str, check_src, check_landed) -> dict:
+    _MATCHES_JS = "try { return arguments[0].matches(arguments[1]); } catch (e) { return false; }"
+
+    def enter_frame(self, css_selector: str, check_src, check_landed, *,
+                    hidden_frames: "tuple[str, ...]" = ()) -> dict:
         """Switch the focused tab into the iframe at ``css_selector``, gated, or not at all.
 
         ``check_src(src)`` runs before the switch, on the frame's declared target;
@@ -952,6 +961,11 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         throwing — restores the focus this tab had before and re-raises, so the
         driver is never left inside a frame that wasn't admitted. Only then is the
         selector pushed onto the tab's frame path (see ``_replay_frames``).
+
+        The iframe must be displayed, unless the element itself matches one of
+        ``hidden_frames`` (CSS selectors the caller's rules name for this
+        document; ``'*'`` matches any). A hidden frame is a common place for a
+        page to put content the human cannot see, so it is entered only by opt-in.
         """
         drv = self._drv()
         count, tag, src, el = self._selector_script(drv, self._FRAME_TARGET_JS, css_selector)
@@ -960,7 +974,20 @@ class SeleniumChromeBackend(WebNavigatorBackend):
                              "switch_to_frame needs exactly one iframe")
         if tag not in ("iframe", "frame"):
             raise ValueError(f"{css_selector!r} is a <{tag}>, not an iframe/frame")
-        el = self._vet(el)  # visible, enabled, not stale — vetted like a write target
+        # Not stale, enabled, and displayed — or, for a hidden / zero-size frame
+        # (Google Docs' iframe.docs-texteventtarget-iframe), matched by a selector
+        # the rules for this document opted in with. The match is on the element
+        # the browser found, not on the caller's selector string.
+        el = self._vet(el, require_displayed=False)
+        try:
+            displayed = el.is_displayed()
+        except StaleElementReferenceException:
+            raise ValueError("target element left the page before it could be acted on") from None
+        if not displayed and not any(drv.execute_script(self._MATCHES_JS, el, sel)
+                                     for sel in hidden_frames):
+            raise ValueError(
+                "target element is not visible — a hidden frame is entered only when a "
+                "write-text or press-key rule for this page names it in hidden_frames")
         if src:
             check_src(src)
         top_url = drv.current_url  # top-level context URL — unchanged by the switch below
@@ -1089,9 +1116,15 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             "title": drv.title,
         }
 
-    def insert_text_target(self, ref, value: str) -> dict:
+    def insert_text_target(self, ref, value: str, *, hidden: bool = False) -> dict:
         drv = self._drv()
-        el = self._vet(ref)
+        el = self._vet(ref, require_displayed=not hidden)
+        if hidden:
+            # An editor's text-event target: type at the editor's own caret. No
+            # clear() — the editor consumes what lands here, and clearing it is
+            # an edit of its own the editor may act on.
+            self._type_into_focused(drv, el, [value])
+            return {"inserted": True, "value": value, "url": drv.current_url, "title": drv.title}
         try:
             el.clear()
         except InvalidElementStateException:
@@ -1143,15 +1176,39 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             "title": drv.title,
         }
 
-    def press_key_target(self, ref, key: str) -> dict:
+    @staticmethod
+    def _type_into_focused(drv, el, sequence: "list[str]") -> None:
+        """Focus ``el`` by reference, then send ``sequence`` to the focused element.
+
+        For a hidden editor the gate admitted. Element-send-keys would refuse a
+        zero-size target as not interactable, so the keys go to the active
+        element instead, which the focus() just made ``el``; a modifier in the
+        sequence is held from where it appears to the end and then released, as
+        with element-send-keys.
+        """
+        drv.execute_script("arguments[0].focus();", el)
+        held = [k for k in sequence if k in _SELENIUM_MODIFIERS.values()]
+        chain = ActionChains(drv)
+        for k in sequence:
+            chain = chain.key_down(k) if k in held else chain.send_keys(k)
+        for k in reversed(held):
+            chain = chain.key_up(k)
+        chain.perform()
+
+    def press_key_target(self, ref, key: str, *, hidden: bool = False) -> dict:
         drv = self._drv()
         try:
             url_before = drv.current_url
         except NoSuchWindowException:
             raise TabNotFoundError("there is no active tab to press a key in") from None
-        el = self._vet(ref)
-        # The gate only lets sendable keys through; anything else is a bug.
+        el = self._vet(ref, require_displayed=not hidden)
+        # The gate only lets well-formed keys through; anything else is a bug.
         sequence = _selenium_key_sequence(key)
+        if hidden:
+            self._type_into_focused(drv, el, sequence)
+            _wait_for_title(drv)
+            return {"pressed": True, "key": key, "url_before": url_before,
+                    "url": drv.current_url, "title": drv.title}
         # Focus by reference (not a coordinate click, so no hit-testing — an
         # overlay can't intercept it), then dispatch the key to the now-active
         # element. send_keys targets `el`, which the explicit focus() guarantees is

@@ -33,8 +33,9 @@ def _refuse(*_):
 class FakeEl:
     """An element; for a frame, ``doc`` is the URL of the document inside it."""
 
-    def __init__(self, doc=None, tag="iframe", src=None, displayed=True):
+    def __init__(self, doc=None, tag="iframe", src=None, displayed=True, matches=()):
         self.doc, self.tag, self.src, self.displayed = doc, tag, src, displayed
+        self.matches = set(matches)   # the CSS selectors this element matches
 
     def is_displayed(self):
         return self.displayed
@@ -99,6 +100,9 @@ class FakeDriver:
             els = self.find_elements(None, selector)
             first = els[0] if els else None
             return [len(els), first and first.tag, first and first.src, first]
+        if ".matches(" in script:          # Element.matches(selector)
+            el, selector = args
+            return selector == "*" or selector in el.matches
         if "effectiveUrl" in script:      # the document-URL script
             if self.url_script_error is not None:
                 raise self.url_script_error
@@ -177,7 +181,7 @@ def test_a_rollback_one_level_down_returns_to_the_recorded_parent_frame():
     assert backend.document_url() == MID
 
 
-# -- which element: exactly one live iframe, vetted like a write target ---------
+# -- which element: exactly one live iframe, displayed unless opted in ---------
 
 @pytest.mark.parametrize("els,match", [
     ([], "matched 0 elements"),
@@ -190,6 +194,37 @@ def test_enter_frame_needs_exactly_one_visible_iframe(els, match):
     with pytest.raises(ValueError, match=match):
         backend.enter_frame("#child", _ok, _ok)
     assert drv.stack == []
+
+
+_HIDDEN = "iframe.docs-texteventtarget-iframe"
+
+
+def test_a_hidden_iframe_is_entered_when_a_listed_selector_matches_it():
+    backend, drv = _backend({TOP: {"#child": [
+        FakeEl(CHILD, src=CHILD, displayed=False, matches={_HIDDEN})]}})
+    backend.enter_frame("#child", _ok, _ok, hidden_frames=("iframe.other", _HIDDEN))
+    assert drv.stack == [CHILD]
+
+
+def test_a_hidden_iframe_no_listed_selector_matches_is_refused():
+    # The agent's selector found it, but the rules name a different frame.
+    backend, drv = _backend({TOP: {"#child": [
+        FakeEl(CHILD, src=CHILD, displayed=False, matches={_HIDDEN})]}})
+    with pytest.raises(ValueError, match="not visible"):
+        backend.enter_frame("#child", _ok, _ok, hidden_frames=("iframe.other",))
+    assert drv.stack == []
+
+
+def test_the_wildcard_enters_any_hidden_iframe():
+    backend, drv = _backend({TOP: {"#child": [FakeEl(CHILD, src=CHILD, displayed=False)]}})
+    backend.enter_frame("#child", _ok, _ok, hidden_frames=("*",))
+    assert drv.stack == [CHILD]
+
+
+def test_a_visible_iframe_needs_no_opt_in():
+    backend, drv = _backend()
+    backend.enter_frame("#child", _ok, _ok, hidden_frames=())
+    assert drv.stack == [CHILD]
 
 
 def test_enter_frame_reports_an_invalid_selector_like_a_write_does():

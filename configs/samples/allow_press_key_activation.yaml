@@ -38,11 +38,12 @@ read:
 #   1. host+page — the host is listed here and some rule's `path` matches the page.
 #   2. focusable — the target is a real, visible, non-decoy element that is
 #      focusable (natively, or has `tabindex`). A bare <div onclick> is refused.
-#   3. sendable key — one of Enter / Space / Tab / Escape / ArrowUp|Down|Left|Right /
-#      Home / End / PageUp / PageDown, or Backspace / Delete, optionally under
-#      modifiers ('Shift+ArrowDown'), or a Control/Meta shortcut ('Control+h').
-#      Character keys are NEVER allowed here (type text with `write-text`, gated
-#      by field label), and neither is paste. See allow_google_docs_suggestions.yaml.
+#   3. a key — a named key (Enter / Tab / Escape / arrows / Home / End / Backspace /
+#      F5 / …) or one character, optionally under modifiers ('Shift+ArrowDown',
+#      'Control+h'). Nothing is refused by name: only what step 4 lists is sent.
+#      Listing a character key lets press-key TYPE TEXT (bypassing write-text's
+#      label gate); listing 'Control+v' PASTES this machine's clipboard. '*' means
+#      any key. See allow_google_docs_suggestions.yaml.
 #   4. label + key — a matching rule's `label` regex fully matches the control's
 #      visible text AND the pressed key is listed in that rule's `keys`.
 #

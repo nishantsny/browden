@@ -147,10 +147,10 @@ class PageBackend:
     def click_target(self, ref):
         return self._act(("click", ref), {"clicked": True})
 
-    def insert_text_target(self, ref, value):
+    def insert_text_target(self, ref, value, *, hidden=False):
         return self._act(("insert_text", ref, value), {"inserted": True, "value": value})
 
-    def press_key_target(self, ref, key):
+    def press_key_target(self, ref, key, *, hidden=False):
         return self._act(("press_key", ref, key), {"pressed": True, "key": key})
 
     def upload_file_target(self, ref, file_path, *, hidden=False):

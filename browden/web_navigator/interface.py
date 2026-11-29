@@ -219,21 +219,25 @@ class WebNavigatorBackend(ABC):
         """
 
     @abstractmethod
-    def insert_text_target(self, ref, value: str) -> dict:
+    def insert_text_target(self, ref, value: str, *, hidden: bool = False) -> dict:
         """Clear the text field ``ref`` (from :meth:`target_snapshot`) and type ``value``.
 
         Like :meth:`click_target`: that exact element, displayed and enabled, with
-        policy judged by the caller.
+        policy judged by the caller. ``hidden=True`` is for an editor's hidden
+        text-event target the caller's gate admitted: it need not be displayed,
+        and ``value`` is typed at the editor's caret without clearing first.
         """
 
     @abstractmethod
-    def press_key_target(self, ref, key: str) -> dict:
+    def press_key_target(self, ref, key: str, *, hidden: bool = False) -> dict:
         """Focus the element ``ref`` (from :meth:`target_snapshot`) and press ``key``.
 
         Like :meth:`click_target`. ``key`` is a W3C ``key`` value such as
         ``"Enter"`` / ``"ArrowDown"``, or a modifier chord such as
         ``"Shift+ArrowRight"`` / ``"Control+h"`` (see ``common.key_chord``);
-        which keys are allowed is policy, judged by the caller.
+        which keys are allowed is policy, judged by the caller. ``hidden=True``
+        waives the "is displayed" check for a hidden editor the caller's gate
+        admitted (see :meth:`insert_text_target`).
         """
 
     @abstractmethod
@@ -247,7 +251,8 @@ class WebNavigatorBackend(ABC):
         """
 
     @abstractmethod
-    def enter_frame(self, css_selector: str, check_src, check_landed) -> dict:
+    def enter_frame(self, css_selector: str, check_src, check_landed, *,
+                    hidden_frames: "tuple[str, ...]" = ()) -> dict:
         """Switch the focused tab into the iframe at ``css_selector``, gated, or not at all.
 
         Resolves the single visible iframe (refusing a non-frame or ambiguous

@@ -1,27 +1,21 @@
-"""End-to-end: a suggested edit plus a reply on a Google-Docs-like page, through the MCP tools.
+"""End-to-end: suggested edits, comments and replies on a Google-Docs-like page, through the MCP tools.
 
 ``pages/gdocs_like.html`` copies the structures that stopped browden on a real
-Google Doc (see the page's header comment): Closure-style menus whose entries
-are ``div role=menuitem|menuitemradio`` with no tabindex and react only to mouse
-events; a body drawn by script, taking keys in a contenteditable inside a
-script-written ``about:blank`` iframe; suggestions rendered as
-``<del class=sugg>`` / ``<ins class=sugg>`` with a card in the sidebar.
+Google Doc (see the page's header comment):
+  * Closure-style menus whose entries are ``div role=menuitem|menuitemradio`` with
+    no tabindex and react only to mouse events;
+  * a body drawn by script, taking keys and typed text in a ZERO-SIZE
+    contenteditable inside a zero-size, script-written ``about:blank`` iframe;
+  * suggestions rendered as ``<del class=sugg>`` / ``<ins class=sugg>`` with a
+    card in the sidebar;
+  * comments anchored to the selection;
+  * a screen-reader mirror of the body text.
 
-The positive path is the whole workflow, every step a real MCP tool call under a
-real allowlist that grants exactly what the workflow needs: switch to
-Suggesting through the mode menu, Edit -> Find and replace, type Find /
-Replace-with, click Replace (a second path opens the dialog with Control+h
-and replaces with Enter), select the last sentence with key chords inside the
-text-event iframe and Backspace it, then reply on the first suggestion card.
-
-The negative cases each assert the refusal *and* that the page did not change:
-an ``aria-disabled`` entry, an entry hidden while its menu is closed, a chord and
-an editing key the rule does not list, Control+h on a document whose rule
-leaves it out, a plain character key, paste even when
-listed, an entry whose text misses the click label, and a decoy entry.
-
-The page is served on ``127.0.0.1``, opted in for plain http by a read override;
-the run is local and offline.
+Every step is a real MCP tool call under a real allowlist that grants exactly what
+the workflows need, on one document path. The refusal cases each assert the
+refusal *and* that the page did not change. The page is served on
+``127.0.0.1``, opted in for plain http by a read override; the run is local and
+offline.
 """
 import json
 import os
@@ -39,16 +33,24 @@ _DOC_PATH = "/document/d/TESTDOC/edit"
 _OTHER_DOC_PATH = "/document/d/OTHERDOC/edit"
 # Same page, under press-key rules whose `keys` leave out Control+h.
 _NO_HOTKEY_DOC_PATH = "/document/d/NOHOTKEY/edit"
+# Same page, under write-text / press-key rules without `hidden_editor: true`.
+_NO_EDITOR_DOC_PATH = "/document/d/NOEDITOR/edit"
+# Same page, under a press-key rule with `keys: ['*']`.
+_ANY_KEY_DOC_PATH = "/document/d/ANYKEY/edit"
+_PATHS = (_DOC_PATH, _OTHER_DOC_PATH, _NO_HOTKEY_DOC_PATH, _NO_EDITOR_DOC_PATH, _ANY_KEY_DOC_PATH)
 
 FIND = "published more than 80 journal papers and 200 conference papers, and hold 123 patents"
 REPLACE = "and hold over 100 patents"
 LAST_SENTENCE = " My scholarly work has received over 40,000 citations with an h-index of 93."
 REPLY = "Chen's guide line 40: do not discuss your publication or citation records"
+ANCHOR = "her evolution into a scientific leader."
+INSERTED = " I am also a coauthor of two textbooks with her."
+LETTERHEAD = "[Please insert professional letterhead and date of signature in MM/DD/YYYY format]"
 
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in (_DOC_PATH, _OTHER_DOC_PATH, _NO_HOTKEY_DOC_PATH):
+        if self.path not in _PATHS:
             self.send_response(404)
             self.end_headers()
             return
@@ -74,43 +76,66 @@ def site():
         thread.join()
 
 
-# Exactly what the workflow needs, on one document path only — the shape of the
-# rules for a real Google Doc (see configs/samples/allow_google_docs_suggestions.yaml).
-_ALLOWLIST = r"""
+# Exactly what the workflows need, on one document path — the shape of the rules
+# for a real Google Doc (see configs/samples/allow_google_docs_suggestions.yaml).
+_DOC = "'^/document/d/TESTDOC(/.*)?$'"
+_ALLOWLIST = rf"""
 read:
   enabled: true
-  tranco: {enabled: false}
+  tranco: {{enabled: false}}
   website_overrides:
     127.0.0.1: ['^/document/d/.*']
 click:
   127.0.0.1:
-    - path: ['^/document/d/TESTDOC(/.*)?$']
-      label: '(?i)(edit|editing|suggesting|undo|find and replace|replace|reply)'
+    - path: [{_DOC}]
+      label: '(?i)(edit|insert|editing|suggesting|undo|find and replace|replace|reply|comment)'
 write-text:
   127.0.0.1:
-    - path: ['^/document/d/TESTDOC(/.*)?$']
-      label: '(?i)(find|replace with|reply)'
+    - path: [{_DOC}]
+      label: '(?i)(find|replace with|reply|comment)'
+    # The hidden text-event target: typing at the editor's caret.
+    - path: [{_DOC}]
+      label: '(?i)document content'
+      hidden_editor: true
+    - path: ['^/document/d/NOEDITOR(/.*)?$']
+      label: '(?i)document content'
 press-key:
   127.0.0.1:
-    # The text-event target: select backwards from the end, then delete.
-    # Control+v is listed only to prove paste is refused regardless.
-    - path: ['^/document/d/TESTDOC(/.*)?$']
+    # The hidden text-event target: caret movement, selection, editing, shortcuts.
+    - path: [{_DOC}]
       label: '(?i)document content'
-      keys: ['End', 'Control+Shift+ArrowLeft', 'Shift+ArrowLeft', 'Backspace', 'Control+h',
-             'Control+v']
+      hidden_editor: true
+      hidden_frames: ['iframe.docs-texteventtarget-iframe']
+      keys: ['Control+Home', 'Control+End', 'ArrowRight', 'Control+Shift+ArrowLeft',
+             'Shift+ArrowLeft', 'Backspace', 'Enter', 'Control+h', 'Control+Alt+m',
+             'Control+Alt+z']
     # A suggestion card: Enter opens its reply box.
-    - path: ['^/document/d/TESTDOC(/.*)?$']
+    - path: [{_DOC}]
       label: '(?is)(replace|delete):.*'
       keys: ['Enter']
     # The Find and replace inputs (no visible text of their own): Enter
-    # replaces, Escape closes the dialog.
-    - path: ['^/document/d/TESTDOC(/.*)?$']
+    # replaces, Escape closes the dialog, Tab moves between them.
+    - path: [{_DOC}]
       label: '.*'
-      keys: ['Enter', 'Escape']
+      keys: ['Enter', 'Escape', 'Tab']
     # Another document whose text-event target may not open Find and replace.
     - path: ['^/document/d/NOHOTKEY(/.*)?$']
       label: '(?i)document content'
-      keys: ['End', 'Backspace']
+      hidden_editor: true
+      hidden_frames: ['iframe.docs-texteventtarget-iframe']
+      keys: ['Control+End', 'Backspace']
+    # Another document whose rule may enter the frame but lacks the
+    # hidden_editor opt-in.
+    - path: ['^/document/d/NOEDITOR(/.*)?$']
+      label: '(?i)document content'
+      hidden_frames: ['iframe.docs-texteventtarget-iframe']
+      keys: ['ArrowRight']
+    # Any keyboard command at all.
+    - path: ['^/document/d/ANYKEY(/.*)?$']
+      label: '(?i)document content'
+      hidden_editor: true
+      hidden_frames: ['iframe.docs-texteventtarget-iframe']
+      keys: ['*']
 """
 
 
@@ -142,7 +167,7 @@ async def _call(mcp, tool: str, args: dict) -> str:
 
 
 async def _ok(mcp, tool: str, args: dict) -> dict:
-    """Call a write/read tool that must succeed; fail with its message if not."""
+    """Call a tool that must succeed; fail with its message if not."""
     out = await _call(mcp, tool, args)
     try:
         return json.loads(out)
@@ -159,8 +184,8 @@ class Doc:
     async def click(self, sel: str) -> str:
         return await _call(self.mcp, "click", {"css_selector": sel, "id": self.tab})
 
-    async def type(self, sel: str, value: str) -> dict:
-        return await _ok(self.mcp, "insert_text", {"css_selector": sel, "value": value, "id": self.tab})
+    async def type(self, sel: str, value: str) -> str:
+        return await _call(self.mcp, "insert_text", {"css_selector": sel, "value": value, "id": self.tab})
 
     async def key(self, sel: str, key: str) -> str:
         return await _call(self.mcp, "press_key", {"css_selector": sel, "key": key, "id": self.tab})
@@ -175,10 +200,18 @@ class Doc:
         assert res["found"], sel
         return res["element"]["text"]
 
-    async def body_html(self) -> str:
-        res = await _ok(self.mcp, "query_selector", {"css_selector": "#doc-body", "id": self.tab,
+    async def html(self, sel: str) -> str:
+        res = await _ok(self.mcp, "query_selector", {"css_selector": sel, "id": self.tab,
                                                      "include_html": True})
         return res["element"]["html"]
+
+    async def body_html(self) -> str:
+        return await self.html("#doc-body")
+
+    async def display(self, sel: str) -> str:
+        res = await _ok(self.mcp, "query_selector", {"css_selector": sel, "id": self.tab})
+        style = res["element"]["attributes"].get("style", "")
+        return style.replace(" ", "").removeprefix("display:").rstrip(";")
 
     async def into_editor(self) -> None:
         await _ok(self.mcp, "switch_to_frame",
@@ -186,6 +219,19 @@ class Doc:
 
     async def out_of_editor(self) -> None:
         await _ok(self.mcp, "switch_to_default_content", {"id": self.tab})
+
+    async def editor_keys(self, *keys: str) -> None:
+        """Press ``keys`` in order on the text-event target; each must be sent."""
+        await self.into_editor()
+        for k in keys:
+            _ok_key(await self.key("#tet", k))
+        await self.out_of_editor()
+
+    async def editor_type(self, value: str) -> None:
+        await self.into_editor()
+        out = await self.type("#tet", value)
+        assert json.loads(out)["inserted"] is True, out
+        await self.out_of_editor()
 
 
 async def _open(mcp, tmp_path, url: str) -> Doc:
@@ -203,6 +249,10 @@ def _ok_key(out: str) -> None:
     assert json.loads(out)["pressed"] is True, out
 
 
+def _ok_type(out: str) -> None:
+    assert json.loads(out)["inserted"] is True, out
+
+
 async def _switch_to_suggesting(doc: Doc) -> None:
     _ok_click(await doc.click("#docs-toolbar-mode-switcher"))
     _ok_click(await doc.click("#mode-suggesting"))
@@ -212,49 +262,82 @@ async def _switch_to_suggesting(doc: Doc) -> None:
 async def _find_and_replace(doc: Doc, find: str, repl: str) -> None:
     _ok_click(await doc.click("#docs-edit-menu"))
     _ok_click(await doc.click("#menu-find-replace"))
-    await doc.type("#fr-find", find)
-    await doc.type("#fr-replace", repl)
+    _ok_type(await doc.type("#fr-find", find))
+    _ok_type(await doc.type("#fr-replace", repl))
     _ok_click(await doc.click("#fr-replace-btn"))
 
 
-# -- the positive path ---------------------------------------------------------
+async def _select_by_find(doc: Doc, words: str) -> None:
+    """Control+h, type ``words`` in Find (the match becomes the selection), Escape."""
+    await doc.editor_keys("Control+h")
+    assert await doc.display("#findreplace") == "block"
+    _ok_type(await doc.type("#fr-find", words))
+    assert await doc.text("#fr-status") == "1 of 1"
+    _ok_key(await doc.key("#fr-find", "Escape"))
+    assert await doc.display("#findreplace") == "none"
+
+
+async def _assert_one_replace_suggestion(doc: Doc) -> None:
+    assert [t.strip() for t in await doc.texts("#doc-body del.sugg")] == [FIND]
+    assert [t.strip() for t in await doc.texts("#doc-body ins.sugg")] == [REPLACE]
+    cards = await doc.texts("#sidebar .suggestion-card")
+    assert len(cards) == 1 and cards[0].startswith("Replace:"), cards
+
+
+# -- suggested edits ------------------------------------------------------------
 
 @pytest.mark.asyncio
 async def test_suggest_an_edit_delete_a_sentence_and_reply(server, mcp_client_session, site, tmp_path):
     async with mcp_client_session(server) as mcp:
         doc = await _open(mcp, tmp_path, site + _DOC_PATH)
 
-        # 1-3. Mode switcher (role=button, no tabindex), then the menuitemradio
+        # Mode switcher (role=button, no tabindex), then the menuitemradio
         # "Suggesting", which reacts only to mouseover/mousedown/mouseup.
         assert await doc.text("#docs-toolbar-mode-switcher") == "Editing"
         await _switch_to_suggesting(doc)
 
-        # 4-7. Edit -> Find and replace (role=menuitem), fill the dialog, Replace.
+        # Edit -> Find and replace (role=menuitem), fill the dialog, Replace.
         await _find_and_replace(doc, FIND, REPLACE)
+        await _assert_one_replace_suggestion(doc)
 
-        # 8. The replace is a suggestion: a del/ins pair and a new card.
-        assert [t.strip() for t in await doc.texts("#doc-body del.sugg")] == [FIND]
-        assert [t.strip() for t in await doc.texts("#doc-body ins.sugg")] == [REPLACE]
-        cards = await doc.texts("#sidebar [role=listitem]")
-        assert len(cards) == 1 and cards[0].startswith("Replace:"), cards
-
-        # 9. Into the text-event iframe; select the last sentence backwards from
-        # the end with chords, then Backspace it. 13 words, then the space before.
-        await doc.into_editor()
-        _ok_key(await doc.key("#tet", "End"))
-        for _ in range(13):
-            _ok_key(await doc.key("#tet", "Control+Shift+ArrowLeft"))
-        _ok_key(await doc.key("#tet", "Shift+ArrowLeft"))
-        _ok_key(await doc.key("#tet", "Backspace"))
-        await doc.out_of_editor()
-
+        # In the hidden text-event target: select the last sentence backwards from
+        # the end (13 words, then the space before), then Backspace it.
+        await doc.editor_keys("Control+End", *["Control+Shift+ArrowLeft"] * 13,
+                              "Shift+ArrowLeft", "Backspace")
         deleted = await doc.texts("#doc-body del.sugg")
         assert [t.strip() for t in deleted] == [FIND, LAST_SENTENCE.strip()], deleted
         assert '<del class="sugg"> My scholarly work' in await doc.body_html()
 
-        # 10. Reply on the card from step 8: Enter opens the reply box.
+        # Reply on the card from the replace: Enter opens the reply box.
         _ok_key(await doc.key("#card-1", "Enter"))
-        await doc.type("#reply-input-1", REPLY)
+        _ok_type(await doc.type("#reply-input-1", REPLY))
+        _ok_click(await doc.click("#reply-btn-1"))
+        assert await doc.texts("#card-1 .reply") == [REPLY]
+
+
+@pytest.mark.asyncio
+async def test_find_and_replace_by_keyboard_then_reply_on_the_card(
+        server, mcp_client_session, site, tmp_path):
+    # The same suggestion as the menu path: Control+h opens the dialog, Tab moves
+    # to "Replace with", Enter replaces, Escape closes; then Enter on the card,
+    # a reply, and the Reply button.
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        await _switch_to_suggesting(doc)
+
+        await doc.editor_keys("Control+h")
+        assert await doc.display("#findreplace") == "block"
+        _ok_type(await doc.type("#fr-find", FIND))
+        _ok_key(await doc.key("#fr-find", "Tab"))
+        assert await doc.text("#fr-focus") == "Replace with"
+        _ok_type(await doc.type("#fr-replace", REPLACE))
+        _ok_key(await doc.key("#fr-replace", "Enter"))
+        _ok_key(await doc.key("#fr-replace", "Escape"))
+        assert await doc.display("#findreplace") == "none"
+        await _assert_one_replace_suggestion(doc)
+
+        _ok_key(await doc.key("#card-1", "Enter"))
+        _ok_type(await doc.type("#reply-input-1", REPLY))
         _ok_click(await doc.click("#reply-btn-1"))
         assert await doc.texts("#card-1 .reply") == [REPLY]
 
@@ -271,34 +354,81 @@ async def test_in_editing_mode_a_replace_just_changes_the_text(
         assert await doc.texts("#sidebar [role=listitem]") == []
 
 
+# -- inserting text: the hidden editor, new paragraphs, the screen-reader mirror -
+
 @pytest.mark.asyncio
-async def test_find_and_replace_by_keyboard_shortcut(server, mcp_client_session, site, tmp_path):
-    # The same suggestion as the menu path, with Control+h to open the dialog,
-    # Enter in it to replace and Escape to close it.
+async def test_insert_after_an_anchor_then_read_it_back_from_the_mirror(
+        server, mcp_client_session, site, tmp_path):
     async with mcp_client_session(server) as mcp:
         doc = await _open(mcp, tmp_path, site + _DOC_PATH)
         await _switch_to_suggesting(doc)
 
-        await doc.into_editor()
-        _ok_key(await doc.key("#tet", "Control+h"))
-        await doc.out_of_editor()
-        assert await _dialog_display(doc) == "block"
+        # Find the anchor (it becomes the selection), Escape, ArrowRight to
+        # collapse the caret to its end, then type into the hidden editor.
+        await _select_by_find(doc, ANCHOR)
+        await doc.editor_keys("ArrowRight")
+        await doc.editor_type(INSERTED)
 
-        await doc.type("#fr-find", FIND)
-        await doc.type("#fr-replace", REPLACE)
-        _ok_key(await doc.key("#fr-replace", "Enter"))
-        _ok_key(await doc.key("#fr-replace", "Escape"))
-        assert await _dialog_display(doc) == "none"
+        html = await doc.body_html()
+        assert f'{ANCHOR}<ins class="sugg">{INSERTED}</ins>' in html, html
+        assert "<del" not in html                         # the anchor itself is untouched
+        assert [t for t in await doc.texts("#doc-body ins.sugg")] == [INSERTED.strip()]
 
-        assert [t.strip() for t in await doc.texts("#doc-body del.sugg")] == [FIND]
-        assert [t.strip() for t in await doc.texts("#doc-body ins.sugg")] == [REPLACE]
-        cards = await doc.texts("#sidebar [role=listitem]")
-        assert len(cards) == 1 and cards[0].startswith("Replace:"), cards
+        # The body is "drawn", so read it through the screen-reader mirror.
+        assert await doc.display("#a11y-mirror") == "none"
+        await doc.editor_keys("Control+Alt+z")
+        assert await doc.display("#a11y-mirror") == "block"
+        mirror = await doc.text("#a11y-mirror")
+        assert ANCHOR + INSERTED in mirror, mirror
+        assert [t.strip() for t in await doc.texts("#a11y-mirror ins")] == [INSERTED.strip()]
 
 
-async def _dialog_display(doc: Doc) -> str:
-    res = await _ok(doc.mcp, "query_selector", {"css_selector": "#findreplace", "id": doc.tab})
-    return res["element"]["attributes"]["style"].replace(" ", "").removeprefix("display:").rstrip(";")
+@pytest.mark.asyncio
+async def test_a_new_first_line_above_the_first_paragraph(server, mcp_client_session, site, tmp_path):
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        await _switch_to_suggesting(doc)
+
+        await doc.editor_keys("Control+End", "Control+Home")
+        await doc.editor_type(LETTERHEAD)
+        await doc.editor_keys("Enter")
+
+        # The serializer returns the outer element and spells the break <br/>.
+        inner = (await doc.body_html()).split(">", 1)[1].replace("<br/>", "<br>")
+        assert inner.startswith(f'<ins class="sugg">{LETTERHEAD}<br></ins>Her mentors describe'), inner
+
+
+# -- comments on a selection ------------------------------------------------------
+
+COMMENT = "Chen's guide line 40: do not discuss your citation records"
+
+
+@pytest.mark.asyncio
+async def test_comment_on_a_selection_by_keyboard(server, mcp_client_session, site, tmp_path):
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        await _select_by_find(doc, "40,000 citations")
+        await doc.editor_keys("Control+Alt+m")
+        assert await doc.display("#comment-box") == "block"
+        _ok_type(await doc.type("#comment-input", COMMENT))
+        _ok_click(await doc.click("#comment-submit"))
+
+        assert await doc.texts("#sidebar .comment-card .quote") == ["40,000 citations"]
+        assert await doc.texts("#sidebar .comment-card .comment-body") == [COMMENT]
+        assert await doc.display("#comment-box") == "none"
+
+
+@pytest.mark.asyncio
+async def test_comment_on_a_selection_from_the_insert_menu(server, mcp_client_session, site, tmp_path):
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        await _select_by_find(doc, "four books")
+        _ok_click(await doc.click("#docs-insert-menu"))
+        _ok_click(await doc.click("#menu-insert-comment"))
+        _ok_type(await doc.type("#comment-input", COMMENT))
+        _ok_click(await doc.click("#comment-submit"))
+
+        assert await doc.texts("#sidebar .comment-card .quote") == ["four books"]
 
 
 # -- refusals: each leaves the page exactly as it was ---------------------------
@@ -313,9 +443,7 @@ async def test_menu_entries_the_gates_refuse(server, mcp_client_session, site, t
         # display:none, so the live visibility check refuses it.
         out = await doc.click("#menu-find-replace")
         assert "not visible" in out, out
-        assert (await _ok(mcp, "query_selector",
-                          {"css_selector": "#findreplace", "id": doc.tab}))["element"]["attributes"][
-            "style"].replace(" ", "") == "display:none"
+        assert await doc.display("#findreplace") == "none"
 
         _ok_click(await doc.click("#docs-edit-menu"))   # open it for the rest
 
@@ -335,32 +463,38 @@ async def test_menu_entries_the_gates_refuse(server, mcp_client_session, site, t
 
 
 @pytest.mark.asyncio
-async def test_keys_the_gates_refuse(server, mcp_client_session, site, tmp_path):
+async def test_keys_the_rule_does_not_list_are_refused(server, mcp_client_session, site, tmp_path):
     async with mcp_client_session(server) as mcp:
         doc = await _open(mcp, tmp_path, site + _DOC_PATH)
         await _switch_to_suggesting(doc)
         before = await doc.body_html()
 
         await doc.into_editor()
-        _ok_key(await doc.key("#tet", "End"))
+        _ok_key(await doc.key("#tet", "Control+End"))
         _ok_key(await doc.key("#tet", "Shift+ArrowLeft"))   # one character selected
-
-        # Delete is an editing key the rule does not list; Shift+End and
-        # Shift+ArrowRight are chords it does not list.
-        for key in ("Delete", "Shift+End", "Shift+ArrowRight"):
+        # None of these is listed for the editor: an editing key, two chords, a
+        # character key, Shift+letter, and paste.
+        for key in ("Delete", "Shift+End", "Shift+ArrowRight", "a", "Shift+a", "Control+v"):
             out = await doc.key("#tet", key)
             assert "no press-key rule authorizes" in out, (key, out)
-        # A plain character key is never sent, listed or not.
-        for key in ("a", "Shift+a"):
-            out = await doc.key("#tet", key)
-            assert "would type a character" in out, (key, out)
-        # Paste is never sent, even though the rule lists Control+v.
-        out = await doc.key("#tet", "Control+v")
-        assert "paste" in out, out
+        # Typing goes through insert_text, which this rule does not cover for a
+        # visible field labelled something else.
         await doc.out_of_editor()
 
         assert await doc.body_html() == before
         assert await doc.texts("#sidebar [role=listitem]") == []
+
+
+@pytest.mark.asyncio
+async def test_a_wildcard_rule_sends_a_character_key_and_paste(server, mcp_client_session, site, tmp_path):
+    # keys: ['*'] — any keyboard command. The mock echoes every keydown and
+    # cancels the paste itself, so no clipboard content enters the page.
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _ANY_KEY_DOC_PATH)
+        await doc.editor_keys("Control+Home", "Shift+x", "Control+v", "F5")
+        assert await doc.texts("#keylog span") == [
+            "[ctrl|Home]", "[shift|X]", "[ctrl|v]", "[|F5]"]
+        assert (await doc.text("#doc-body")).startswith("XHer mentors")
 
 
 @pytest.mark.asyncio
@@ -369,11 +503,28 @@ async def test_control_h_is_refused_where_the_rule_does_not_list_it(
     async with mcp_client_session(server) as mcp:
         doc = await _open(mcp, tmp_path, site + _NO_HOTKEY_DOC_PATH)
         await doc.into_editor()
-        _ok_key(await doc.key("#tet", "End"))            # the rule does apply here
+        _ok_key(await doc.key("#tet", "Control+End"))       # the rule does apply here
         out = await doc.key("#tet", "Control+h")
         assert "no press-key rule authorizes" in out, out
         await doc.out_of_editor()
-        assert await _dialog_display(doc) == "none"
+        assert await doc.display("#findreplace") == "none"
+
+
+@pytest.mark.asyncio
+async def test_the_hidden_editor_is_refused_without_the_opt_in(
+        server, mcp_client_session, site, tmp_path):
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _NO_EDITOR_DOC_PATH)
+        before = await doc.body_html()
+        await doc.into_editor()
+        # The labels and the key match, but the zero-size editor is not visible.
+        out = await doc.type("#tet", INSERTED)
+        assert "not visible" in out, out
+        out = await doc.key("#tet", "ArrowRight")
+        assert "not visible" in out, out
+        await doc.out_of_editor()
+        assert await doc.body_html() == before
+        assert await doc.texts("#keylog span") == []
 
 
 @pytest.mark.asyncio
@@ -382,6 +533,9 @@ async def test_rules_for_one_document_do_not_reach_another(server, mcp_client_se
         doc = await _open(mcp, tmp_path, site + _OTHER_DOC_PATH)
         out = await doc.click("#docs-toolbar-mode-switcher")
         assert "no click rule authorizes" in out, out
-        await doc.into_editor()
-        out = await doc.key("#tet", "Backspace")
-        assert "no press-key rule authorizes" in out, out
+        # No rule for this document names the zero-size text-event frame, so it
+        # cannot even be entered.
+        out = await _call(mcp, "switch_to_frame",
+                          {"css_selector": "iframe.docs-texteventtarget-iframe", "id": doc.tab})
+        assert "not visible" in out, out
+        assert await doc.texts("#keylog span") == []

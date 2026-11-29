@@ -296,6 +296,22 @@ def test_load_page_scoped_rules(tmp_path):
      "hidden_input: needs field_ids or accept"),
     ('upload-file:\n  x.com:\n    label: ".*"\n    field_ids: []\n    hidden_input: true\n',
      "hidden_input: needs field_ids or accept"),
+    # hidden_editor is write-text's and press-key's alone, and must be a boolean
+    ('click:\n  x.com:\n    - path: [".*"]\n      label: ".*"\n      hidden_editor: true\n',
+     "unknown keys"),
+    ('upload-file:\n  x.com:\n    label: ".*"\n    field_ids: [a]\n    hidden_editor: true\n',
+     "unknown keys"),
+    ('write-text:\n  x.com:\n    - path: [".*"]\n      label: ".*"\n      hidden_editor: "yes"\n',
+     "hidden_editor: must be true or false"),
+    ('press-key:\n  x.com:\n    label: ".*"\n    keys: [Enter]\n    hidden_editor: 1\n',
+     "hidden_editor: must be true or false"),
+    # hidden_frames: write-text / press-key only, a non-empty list of selectors
+    ('click:\n  x.com:\n    - path: [".*"]\n      label: ".*"\n      hidden_frames: [iframe]\n',
+     "unknown keys"),
+    ('write-text:\n  x.com:\n    - path: [".*"]\n      label: ".*"\n      hidden_frames: []\n',
+     "hidden_frames: must be a non-empty list"),
+    ('press-key:\n  x.com:\n    label: ".*"\n    keys: [Enter]\n    hidden_frames: iframe\n',
+     "hidden_frames: must be a non-empty list"),
     # max_upload_bytes (global default cap) and a rule's max_bytes: positive ints only
     ("max_upload_bytes: 0\n", r"allowlist.yaml: max_upload_bytes: must be a positive integer"),
     ("max_upload_bytes: -5\n", "max_upload_bytes: must be a positive integer"),

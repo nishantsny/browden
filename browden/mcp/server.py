@@ -463,6 +463,14 @@ async def insert_text(css_selector: str, value: str, id: str) -> dict:
          by exact ``id``/``name``; the field passes if the label OR an id matches.
     Any gate failing raises a ValidationError and nothing is typed.
 
+    A rich editor's hidden text-event target (Google Docs types into a zero-size
+    ``contenteditable`` inside ``iframe.docs-texteventtarget-iframe``; enter it
+    with ``switch_to_frame``) fails gate 2's visibility check. A rule matching the
+    page that sets ``hidden_editor: true`` and admits the element by label or
+    ``field_ids`` admits it anyway — a ``contenteditable`` only, never an
+    ``<input>``/``<textarea>``, and never a decoy, disabled or readonly one. Such
+    a field is not cleared first: the text is typed at the editor's own caret.
+
     DOM cache: ``css_selector`` is matched against the live page, not the cached
     snapshot the read tools answer from. Once the typing is attempted the tab's
     snapshot is dropped, so the next read re-fetches the live page and sees what
@@ -574,22 +582,24 @@ async def press_key(css_selector: str, key: str, id: str) -> dict:
          visible, non-decoy *focusable* control (natively focusable, a
          ``contenteditable``, or carrying ``tabindex``). A bare ``<div onclick>``
          with no ``tabindex`` is refused — it isn't focusable. Integrity, not intent.
-      3. ``key`` must be sendable: a control key (Enter/Space/Tab/Escape/arrows/
-         Home/End/Page{Up,Down}), Backspace or Delete, either one under modifiers
-         (``"Shift+ArrowRight"``, ``"Control+Shift+ArrowLeft"``, ``"Shift+End"``),
-         or a ``Control``/``Meta`` shortcut on a lowercase letter or digit
-         (``"Control+h"``, ``"Control+Alt+m"``). Modifiers are ``Control``,
-         ``Alt``, ``Shift``, ``Meta``, joined with ``+``. Never a character key,
-         nor one under Shift or Alt alone (both type text — ``insert_text``'s
-         job, gated separately by field label), and never paste
-         (``Control+v``/``Meta+v``: it would insert this machine's clipboard).
+      3. ``key`` must be a key: a named key (Enter, Space, Tab, Escape, the
+         arrows, Home/End, PageUp/PageDown, Backspace, Delete, Insert, F1–F12, …)
+         or one character, optionally under modifiers ``Control``, ``Alt``,
+         ``Shift``, ``Meta`` joined with ``+`` (``"Shift+ArrowRight"``,
+         ``"Control+Alt+m"``, ``"Control++"``).
       4. Some page rule matching this URL must admit the control (its visible text
          matches the rule ``label``) AND list that exact ``key`` or chord in the
-         rule's ``keys`` (modifier order does not matter). Each chord is its own
-         grant: listing ``Shift+ArrowRight`` does not allow ``ArrowRight``, and
-         Backspace does not allow Delete. An ``allow_all`` profile grants the
-         single control keys only; chords and Backspace/Delete always need a
-         ``keys`` entry.
+         rule's ``keys`` (modifier order does not matter), or list ``'*'`` (any
+         keyboard command). Each chord is its own grant: listing
+         ``Shift+ArrowRight`` does not allow ``ArrowRight``. That is the ONLY
+         limit on which keys are sent — there is no built-in refusal. A listed
+         character key (or ``'*'``) lets press_key type text, which bypasses
+         ``write-text``'s label gate; a listed ``Control+v``/``Meta+v`` (or ``'*'``)
+         pastes this machine's clipboard into the page. An ``allow_all`` profile
+         authorizes every key and chord, paste included.
+    A hidden editor's text-event target is reached as for ``insert_text``: a
+    rule with ``hidden_editor: true`` admits a hidden/zero-size
+    ``contenteditable`` at gate 2.
     Any gate failing raises a ValidationError and nothing is pressed.
 
     DOM cache: ``css_selector`` is matched against the live page, not the cached

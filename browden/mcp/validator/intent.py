@@ -77,11 +77,9 @@ _UPLOADABLE_INPUT_TYPES = ("file",)
 # in the tab order and take keyboard input (an <a> needs an href, handled below).
 _NATIVELY_FOCUSABLE = ("input", "button", "select", "textarea")
 
-# The single control keys `press-key` sends alone: activation + navigation keys,
-# NEVER character keys. Chords and the editing keys (Backspace/Delete) are parsed
-# and bounded by ``common.key_chord``; this is the subset an ``allow_all`` profile
-# grants without listing anything (see access_rule_set). Names are the W3C UI
-# Events `key` values the operator writes in the allowlist `keys:` list.
+# The single activation + navigation keys (W3C UI Events `key` values). Kept as
+# a public name; what press-key may send is any key a rule lists — see
+# ``common.key_chord``.
 ACTIVATION_KEYS = CONTROL_KEYS
 
 
@@ -356,6 +354,39 @@ def is_fillable_control(node: dict) -> bool:
         return True
     # contenteditable="" / "true" / "plaintext-only" makes any element editable;
     # "false" (or absent) does not.
+    return _is_contenteditable(attrs)
+
+
+def is_hidden_editor(node: dict) -> bool:
+    """True iff ``node`` is a non-decoy, enabled, writable ``contenteditable``,
+    whether or not the page renders it.
+
+    The target a ``hidden_editor: true`` rule may admit for ``insert_text`` and
+    ``press_key``. A rich editor that paints its own surface (Google Docs draws
+    the body on a canvas) takes keyboard input in an editing host it keeps out of
+    sight: zero-size, offscreen, or ``aria-hidden``, inside
+    ``iframe.docs-texteventtarget-iframe``. The visibility checks the other
+    predicates apply would refuse it, though it is the one place the editor
+    listens.
+
+    So the *rendering* checks are dropped — inline ``display:none``, the ``hidden``
+    attribute, ``aria-hidden`` — and nothing else. Decoy markup, ``disabled`` /
+    ``aria-disabled`` and ``readonly`` / ``aria-readonly`` still refuse. Only an
+    editing host qualifies, never an ``<input>`` or ``<textarea>``: a hidden form
+    field is the classic honeypot, and it is submitted with its form, where text
+    in an editor's event target is consumed by that editor's own script.
+
+    This does not authorize anything by itself; the gate also requires a rule
+    matching this page that opts in with ``hidden_editor: true`` and whose label
+    (or, for ``write-text``, ``field_ids``) admits the element.
+    """
+    if not node:
+        return False
+    attrs = {k: v for k, v in node.get("attributes", {}).items() if k not in ("hidden", "aria-hidden")}
+    if _fails_integrity(attrs, require_rendered=False):
+        return False
+    if "readonly" in attrs or attrs.get("aria-readonly") == "true":
+        return False
     return _is_contenteditable(attrs)
 
 
