@@ -7,6 +7,28 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **A URL whose authority carries a backslash is refused — by `navigate` and by
+  the `click` anchor gate.** A backslash *ends* the authority in the browser
+  (WHATWG URL, authority state), so Chrome reads
+  `https://evil.example\@allowed.example/` as host `evil.example` with path
+  `/@allowed.example/`. `urllib.parse` disagrees: it keeps the whole span in
+  `netloc` and splits userinfo at the **last** `@`, reporting `allowed.example`.
+  The read gate therefore judged a host the browser would never fetch, and a URL
+  nowhere near the read allowlist passed validation. Verified against Chrome 158.
+  `navigate` re-gated where it landed and bounced the tab to `about:blank`, so
+  the agent could not read the page back — but the request, and the page's own
+  JS, had already run in the profile holding the real logins. The `click` gate
+  reached the same mis-parse through a page-supplied `<a href>`, and nothing
+  bounces a tab after a click. `%5c`, the encoded spelling, is refused with it.
+- **The `click` anchor gate runs its target through `validate_url`** rather than
+  its own `read_policy.is_allowed` call, so where an anchor would navigate now
+  clears every check `navigate` applies to the same URL — the authority check
+  above, the scheme gate, and the allowlist — and the refusal says which one
+  failed. One intended consequence: a plaintext `http://` anchor target now
+  needs the same explicit `website_overrides` entry `navigate` needs for it,
+  where before a read-allowed host admitted it on any scheme.
+
 ## [1.12.0] — 2026-11-29
 
 ### Changed

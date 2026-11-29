@@ -8,6 +8,7 @@ URL through :func:`validate_url` and turns the raise into ``False``. A
 not-yet-navigated tab (``about:blank`` or the browser new-tab page) is always
 admitted (special-cased in :func:`validate_url`).
 """
+import re
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from urllib.parse import urlparse, urlunparse
@@ -28,6 +29,23 @@ _ALWAYS_ALLOWED = frozenset({
     "chrome://new-tab-page/",
 })
 
+# A backslash ENDS the authority for every special scheme (WHATWG URL, authority
+# state: `/`, `\`, `?` and `#` all terminate it), so Chrome reads
+# ``https://evil.example\@allowed.example/`` as host ``evil.example`` with path
+# ``/@allowed.example/``. urllib does not: it keeps the whole span in ``netloc``
+# and splits userinfo at the LAST ``@``, reporting host ``allowed.example``. The
+# gate would judge one host while the browser fetched another — a read-allowlist
+# bypass, and the same mis-parse reaches the click gate through an ``<a href>``
+# the page itself wrote.
+#
+# So a URL whose authority carries one is refused outright rather than
+# reinterpreted: there is no legitimate backslash in an authority, and guessing
+# which side of the disagreement the operator meant is not the gate's business.
+# ``%5c`` is the encoded spelling of the same character and is refused with it —
+# Chrome treats a decoded backslash in a host as a forbidden host code point, so
+# nothing is lost.
+_AUTHORITY_BACKSLASH = re.compile(r"\\|%5c", re.IGNORECASE)
+
 
 def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
     """Normalize and gate a navigate/write-target URL against ``gate``.
@@ -46,6 +64,11 @@ def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
     re-open non-https everywhere. Gates without that notion (a write-action
     :class:`HostRuleMatcher`) keep their prior scheme-agnostic behavior.
 
+    **Authority check.** A URL whose authority carries a backslash (or its
+    encoded ``%5c``) is refused before anything else is read from it: the browser ends the authority
+    there and urllib does not, so the two disagree about which host this URL
+    names (see ``_AUTHORITY_BACKSLASH``).
+
     Otherwise: prepends ``https://`` to a bare host, requires a host (a navigate/
     write target must resolve to one — except ``file://``, which is authority-less
     and gated on its path), then requires ``gate`` (anything with
@@ -60,6 +83,15 @@ def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
     if "://" not in url:
         url = "https://" + url
     p = urlparse(url)
+    # Before the host is read for anything: urllib and the browser must agree on
+    # where the authority ends, or every check below judges the wrong host (see
+    # _AUTHORITY_BACKSLASH).
+    if _AUTHORITY_BACKSLASH.search(p.netloc):
+        logger.warning(f"URL authority contains a backslash: {url!r}")
+        raise ValidationError(
+            f"URL authority contains a backslash: {url!r} — a backslash ends the "
+            f"authority in the browser, so the host browden would check is not the "
+            f"host Chrome would fetch; refusing")
     scheme = p.scheme.lower()
     host = p.hostname or ""
     # Scheme gate: only the read policy carries scheme intent (it exposes

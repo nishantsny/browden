@@ -410,11 +410,14 @@ async def click(css_selector: str, id: str) -> dict:
          (``label[for="stage2"]``); the label's own visible text is what gate 3
          matches, and the control it activates must be a real, enabled,
          non-decoy radio/checkbox. For an anchor there is one extra check:
-         where its href would navigate must itself be on the read allowlist (the
-         same gate as ``navigate``) — relative and ``javascript:`` hrefs stay in
-         place, a cross-domain href is allowed only if that site is allow-listed,
-         and other schemes (``mailto:``/``tel:``/…) are refused — so a "click"
-         can't be a disguised jump to a site you couldn't navigate to.
+         where its href would navigate must itself pass the same read gate
+         ``navigate`` applies — the allowlist, the scheme gate and the authority
+         check — relative and ``javascript:`` hrefs stay in place, a
+         cross-domain href is allowed only if that site is allow-listed, a
+         plaintext ``http://`` target needs the explicit ``website_overrides``
+         entry ``navigate`` needs for it, and other schemes
+         (``mailto:``/``tel:``/…) are refused — so a "click" can't be a
+         disguised jump to a site you couldn't navigate to.
       3. The control's visible text must fully match the host's required
          ``label`` regex. *What* a control may do is defined here, by the
          operator — a host that wants to permit any control states it

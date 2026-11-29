@@ -24,6 +24,7 @@ from ...common.key_chord import KeyRefused, parse_key, rule_lists_key, webdriver
 from .access_rule_set import BrowdenAccessRuleSet
 from .allowlist import PageRule
 from .errors import ValidationError
+from .read_gates import validate_url
 from .intent import (
     accept_matches,
     classify_anchor_target,
@@ -92,19 +93,29 @@ def validate_click_target(access_rules: BrowdenAccessRuleSet, url: str,
             "selected element is not a clickable control (or is a hidden/disabled/decoy element) — refusing to click")
 
     # Gate 2b: an <a> anchor may navigate, so gate *where it goes* through the
-    # same read allowlist that governs `navigate` — a click that leaves for
+    # same read gate that governs `navigate` — a click that leaves for
     # another site is only as safe as navigating there directly. In-page and
-    # javascript: hrefs stay put (no check); an http(s) target must be on the read
-    # allowlist (cross-domain is fine if allow-listed); other schemes are refused.
+    # javascript: hrefs stay put (no check); an http(s) target must pass
+    # validate_url against the read policy (cross-domain is fine if allow-listed,
+    # and a non-https target needs the same explicit host override `navigate`
+    # needs); other schemes are refused.
     kind, target = classify_anchor_target(node, url)
     if kind == "blocked":
         raise ValidationError(
             "anchor uses a non-navigational scheme (mailto:/tel:/data:/…) — refusing to click")
     if kind == "nav":
-        t = urlparse(target)
-        if not access_rules.read_policy.is_allowed(t.hostname or "", t.path, t.query, t.fragment):
+        # Through validate_url, not a second hand-rolled read-policy call: the
+        # href is page-supplied, so it must clear every check `navigate` applies
+        # to the same URL — the authority check (urllib and the browser must
+        # agree which host the URL names), the scheme gate, and the allowlist.
+        # Calling read_policy.is_allowed directly skipped the first two, which is
+        # how `https://allowed.example\@evil.example/` in an href passed here.
+        try:
+            validate_url(target, access_rules.read_policy)
+        except ValidationError as e:
             raise ValidationError(
-                f"anchor target {t.hostname or target!r} is not on the read allowlist — refusing to click")
+                f"anchor target {target!r} is not allowed by the read policy "
+                f"({e}) — refusing to click") from None
 
     # Gate 3: the label required for THIS page. A control is authorized when some
     # page rule matching this URL has a label the control's text fully matches

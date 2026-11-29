@@ -226,7 +226,7 @@ async def test_anchor_target_off_read_allowlist_rejected():
                        elements=[_anchor_node("https://evil.example/x")])
     with patch.object(server._store, "route", return_value=session), \
          patch.object(server, "_refresher", RuntimeConfigurationRefresher.static(_ANCHOR_CONFIGURATION)):
-        with pytest.raises(ValidationError, match="not on the read allowlist"):
+        with pytest.raises(ValidationError, match="not allowed by the read policy"):
             await server.click("a.evil", "h1")
     assert session.click.performed == []
 

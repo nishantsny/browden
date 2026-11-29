@@ -267,3 +267,57 @@ def test_allow_all_may_enter_any_hidden_frame():
     scratch = BrowdenRuntimeConfiguration({"profiles": {"/p/scratch": {
         "allow_all": True, "read": {"tranco": {"enabled": False}}}}}).access_rules_for("/p/scratch")
     assert hidden_frame_selectors(scratch, "https://any.test/page") == ("*",)
+
+
+# -- authority parsing: urllib vs. the browser --------------------------------
+#
+# A backslash ends the authority in the browser, so Chrome reads
+# `https://evil.example\@amazon.com/` as host `evil.example`; urllib keeps the
+# whole span in netloc and splits userinfo at the LAST '@', reporting
+# `amazon.com`. Verified against Chrome 158 on loopback: the request went to the
+# host BEFORE the backslash, with `/@<rest>` as its path. The gate must refuse
+# rather than judge a host the browser will not fetch.
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example\\@amazon.com/",
+    "https://evil.example\\@amazon.com/dp/B09B8V1LZ3",
+    "https://evil.example\\@www.amazon.com/",
+    "https://evil.example%5c@amazon.com/",
+    "https://evil.example%5C@amazon.com/",
+])
+def test_backslash_authority_refused(amazon_only, url):
+    with pytest.raises(ValidationError, match="backslash"):
+        validate_url(url, amazon_only)
+
+
+def test_backslash_authority_refused_under_open_web(wildcard):
+    # Not a consequence of a narrow allowlist: the host is unknowable, so even
+    # "allow everything" must refuse it.
+    with pytest.raises(ValidationError, match="backslash"):
+        validate_url("https://evil.example\\@anything.test/", wildcard)
+
+
+def test_backslash_authority_refused_on_bare_host(amazon_only):
+    # The https:// prefix is prepended first, so the check still sees the authority.
+    with pytest.raises(ValidationError, match="backslash"):
+        validate_url("evil.example\\@amazon.com", amazon_only)
+
+
+def test_backslash_authority_refused_for_read_policy():
+    policy = ReadPolicy(enabled=True, tranco=None,
+                        overrides=HostRuleMatcher.create_allowlist({"amazon.com": [".*"]}),
+                        denylist=HostRuleMatcher.create_denylist({}))
+    assert ensure_url_allowed(
+        BrowdenAccessRuleSet({"read": {"enabled": True, "tranco": {"enabled": False},
+                                       "website_overrides": {"amazon.com": [".*"]}}}),
+        "https://evil.example\\@amazon.com/") is False
+    with pytest.raises(ValidationError, match="backslash"):
+        validate_url("https://evil.example\\@amazon.com/", policy)
+
+
+def test_backslash_in_the_path_is_not_an_authority_refusal(wildcard):
+    # Only the authority is at issue here — urllib and the browser agree on the
+    # host. What a backslash means *inside a path* is the path normalizer's
+    # business (_normalize_path), not this check's.
+    url = "https://amazon.com/a\\b"
+    assert validate_url(url, wildcard) == url
