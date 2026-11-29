@@ -36,6 +36,10 @@
 #   (b) `switch_to_frame` into iframe.docs-texteventtarget-iframe, then
 #       `press_key` caret keys + Shift chords on its contenteditable to select,
 #       and Backspace to delete. `switch_to_default_content` to leave.
+# Route (a) without the menu: `press_key` 'Control+h' on the text-event target
+# opens Find and replace; after typing both inputs, 'Enter' in one of them
+# replaces and 'Escape' closes the dialog. The press-key rule below uses
+# label '.*', so it also covers the dialog's inputs.
 # A reply: press Enter on a sidebar card (.docos-anchoreddocoview, tabindex=0)
 # to open its reply box, `insert_text` the reply, click "Reply".
 #
@@ -82,4 +86,4 @@ press-key:
       keys: ['Home', 'End', 'ArrowLeft', 'ArrowRight',
              'Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+Home', 'Shift+End',
              'Control+Shift+ArrowLeft', 'Control+Shift+ArrowRight',
-             'Backspace', 'Enter']
+             'Backspace', 'Enter', 'Escape', 'Control+h']

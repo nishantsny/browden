@@ -10,12 +10,14 @@ script-written ``about:blank`` iframe; suggestions rendered as
 The positive path is the whole workflow, every step a real MCP tool call under a
 real allowlist that grants exactly what the workflow needs: switch to
 Suggesting through the mode menu, Edit -> Find and replace, type Find /
-Replace-with, click Replace, select the last sentence with key chords inside the
+Replace-with, click Replace (a second path opens the dialog with Control+h
+and replaces with Enter), select the last sentence with key chords inside the
 text-event iframe and Backspace it, then reply on the first suggestion card.
 
 The negative cases each assert the refusal *and* that the page did not change:
 an ``aria-disabled`` entry, an entry hidden while its menu is closed, a chord and
-an editing key the rule does not list, a plain character key, paste even when
+an editing key the rule does not list, Control+h on a document whose rule
+leaves it out, a plain character key, paste even when
 listed, an entry whose text misses the click label, and a decoy entry.
 
 The page is served on ``127.0.0.1``, opted in for plain http by a read override;
@@ -35,6 +37,8 @@ from browden.web_navigator.utils.network_utils import get_free_port
 _PAGE = (Path(__file__).parent / "pages" / "gdocs_like.html").read_bytes()
 _DOC_PATH = "/document/d/TESTDOC/edit"
 _OTHER_DOC_PATH = "/document/d/OTHERDOC/edit"
+# Same page, under press-key rules whose `keys` leave out Control+h.
+_NO_HOTKEY_DOC_PATH = "/document/d/NOHOTKEY/edit"
 
 FIND = "published more than 80 journal papers and 200 conference papers, and hold 123 patents"
 REPLACE = "and hold over 100 patents"
@@ -44,7 +48,7 @@ REPLY = "Chen's guide line 40: do not discuss your publication or citation recor
 
 class _Handler(BaseHTTPRequestHandler):
     def do_GET(self):
-        if self.path not in (_DOC_PATH, _OTHER_DOC_PATH):
+        if self.path not in (_DOC_PATH, _OTHER_DOC_PATH, _NO_HOTKEY_DOC_PATH):
             self.send_response(404)
             self.end_headers()
             return
@@ -92,11 +96,21 @@ press-key:
     # Control+v is listed only to prove paste is refused regardless.
     - path: ['^/document/d/TESTDOC(/.*)?$']
       label: '(?i)document content'
-      keys: ['End', 'Control+Shift+ArrowLeft', 'Shift+ArrowLeft', 'Backspace', 'Control+v']
+      keys: ['End', 'Control+Shift+ArrowLeft', 'Shift+ArrowLeft', 'Backspace', 'Control+h',
+             'Control+v']
     # A suggestion card: Enter opens its reply box.
     - path: ['^/document/d/TESTDOC(/.*)?$']
       label: '(?is)(replace|delete):.*'
       keys: ['Enter']
+    # The Find and replace inputs (no visible text of their own): Enter
+    # replaces, Escape closes the dialog.
+    - path: ['^/document/d/TESTDOC(/.*)?$']
+      label: '.*'
+      keys: ['Enter', 'Escape']
+    # Another document whose text-event target may not open Find and replace.
+    - path: ['^/document/d/NOHOTKEY(/.*)?$']
+      label: '(?i)document content'
+      keys: ['End', 'Backspace']
 """
 
 
@@ -257,6 +271,36 @@ async def test_in_editing_mode_a_replace_just_changes_the_text(
         assert await doc.texts("#sidebar [role=listitem]") == []
 
 
+@pytest.mark.asyncio
+async def test_find_and_replace_by_keyboard_shortcut(server, mcp_client_session, site, tmp_path):
+    # The same suggestion as the menu path, with Control+h to open the dialog,
+    # Enter in it to replace and Escape to close it.
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        await _switch_to_suggesting(doc)
+
+        await doc.into_editor()
+        _ok_key(await doc.key("#tet", "Control+h"))
+        await doc.out_of_editor()
+        assert await _dialog_display(doc) == "block"
+
+        await doc.type("#fr-find", FIND)
+        await doc.type("#fr-replace", REPLACE)
+        _ok_key(await doc.key("#fr-replace", "Enter"))
+        _ok_key(await doc.key("#fr-replace", "Escape"))
+        assert await _dialog_display(doc) == "none"
+
+        assert [t.strip() for t in await doc.texts("#doc-body del.sugg")] == [FIND]
+        assert [t.strip() for t in await doc.texts("#doc-body ins.sugg")] == [REPLACE]
+        cards = await doc.texts("#sidebar [role=listitem]")
+        assert len(cards) == 1 and cards[0].startswith("Replace:"), cards
+
+
+async def _dialog_display(doc: Doc) -> str:
+    res = await _ok(doc.mcp, "query_selector", {"css_selector": "#findreplace", "id": doc.tab})
+    return res["element"]["attributes"]["style"].replace(" ", "").removeprefix("display:").rstrip(";")
+
+
 # -- refusals: each leaves the page exactly as it was ---------------------------
 
 @pytest.mark.asyncio
@@ -317,6 +361,19 @@ async def test_keys_the_gates_refuse(server, mcp_client_session, site, tmp_path)
 
         assert await doc.body_html() == before
         assert await doc.texts("#sidebar [role=listitem]") == []
+
+
+@pytest.mark.asyncio
+async def test_control_h_is_refused_where_the_rule_does_not_list_it(
+        server, mcp_client_session, site, tmp_path):
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _NO_HOTKEY_DOC_PATH)
+        await doc.into_editor()
+        _ok_key(await doc.key("#tet", "End"))            # the rule does apply here
+        out = await doc.key("#tet", "Control+h")
+        assert "no press-key rule authorizes" in out, out
+        await doc.out_of_editor()
+        assert await _dialog_display(doc) == "none"
 
 
 @pytest.mark.asyncio

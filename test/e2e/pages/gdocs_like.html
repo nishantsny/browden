@@ -22,6 +22,9 @@
     own caret and selection model, as Docs does.
   * In Suggesting mode an edit renders as <del class="sugg"> / <ins class="sugg">
     and adds a suggestion card (div role=listitem tabindex=0) to the sidebar.
+    Ctrl+H in the text-event target opens Find and replace, as Edit -> Find and
+    replace does; in the dialog, Enter in either input replaces (as the Replace
+    button does) and Escape closes it.
     Enter on a card opens its reply box: a textarea labelled "Reply" and a
     role=button "Reply" that appends the reply under the card.
 -->
@@ -240,18 +243,29 @@
   function activate(id) {
     if (id === "mode-editing") setMode("editing");
     else if (id === "mode-suggesting") setMode("suggesting");
-    else if (id === "menu-find-replace") $("findreplace").style.display = "block";
+    else if (id === "menu-find-replace") openFindReplace();
     else if (id === "menu-delete-doc") { segs = []; render(); }
     else if (id === "menu-decoy") { segs = [{ kind: "plain", text: "DECOY FIRED" }]; render(); }
   }
 
   // ---- Find and replace ------------------------------------------------------
-  $("fr-replace-btn").addEventListener("click", () => {
+  // Opened by Edit -> Find and replace or by Ctrl+H in the text-event target.
+  // The Replace button, or Enter in either input, replaces; Escape closes it.
+  function openFindReplace() { $("findreplace").style.display = "block"; }
+  function doReplace() {
     const find = $("fr-find").value, repl = $("fr-replace").value;
     if (!find || !replaceFirst(find, repl)) { $("fr-status").textContent = "not found"; return; }
     $("fr-status").textContent = "replaced";
     render();
     if (mode === "suggesting") addCard(`Replace: “${find}” with “${repl}”`);
+  }
+  $("fr-replace-btn").addEventListener("click", doReplace);
+  $("findreplace").addEventListener("keydown", (e) => {
+    if (e.key === "Enter" && (e.target.id === "fr-find" || e.target.id === "fr-replace")) {
+      doReplace(); e.preventDefault();
+    } else if (e.key === "Escape") {
+      $("findreplace").style.display = "none"; e.preventDefault();
+    }
   });
 
   // ---- keys: a contenteditable inside a script-written about:blank iframe ----
@@ -269,6 +283,9 @@
   }
 
   function onKey(e) {
+    if (e.ctrlKey && !e.altKey && !e.metaKey && e.key === "h") {   // Docs' Find and replace shortcut
+      openFindReplace(); e.preventDefault(); return;
+    }
     const len = fullText().length;
     let next = null;
     switch (e.key) {

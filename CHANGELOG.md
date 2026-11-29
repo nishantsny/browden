@@ -42,8 +42,9 @@ All notable changes to browden are documented here. The format follows
     `press_key` on its editable element, under the rules for the frame's URL.
   - New sample `allow_google_docs_suggestions.yaml`, scoped to one document
     path, and an e2e on a local Google-Docs-like page that runs the whole
-    workflow through the MCP tools (switch to Suggesting, Find and replace,
-    select and delete a sentence with chords, reply on the suggestion card)
+    workflow through the MCP tools (switch to Suggesting, Find and replace
+    from the Edit menu or by `Control+h` / `Enter` / `Escape`, select and
+    delete a sentence with chords, reply on the suggestion card)
     and checks the refusals leave the page unchanged.
 
 ## [1.11.0] — 2026-11-24

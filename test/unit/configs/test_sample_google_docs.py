@@ -61,7 +61,8 @@ def test_other_menu_entries_are_refused(rules):
         validate_click_target(rules, DOC, "#x", _found(_entry("Move to trash", "menuitem")))
 
 
-@pytest.mark.parametrize("key", ["End", "Shift+ArrowLeft", "Control+Shift+ArrowLeft", "Backspace"])
+@pytest.mark.parametrize("key", ["End", "Shift+ArrowLeft", "Control+Shift+ArrowLeft", "Backspace",
+                                 "Control+h", "Enter", "Escape"])
 def test_the_selection_keys_pass(rules, key):
     validate_press_key_target(rules, DOC, "#tet", _found(_EDITOR), key)
 
