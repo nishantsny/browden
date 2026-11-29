@@ -72,6 +72,27 @@ All notable changes to browden are documented here. The format follows
   consequence: a plaintext `http://` anchor target now needs the same explicit
   `website_overrides` entry `navigate` needs for it, where before a read-allowed
   host admitted it on any scheme.
+- **A `<label>` now labels one control, as the browser decides, not every field
+  inside it.** `field_label` is what a `write-text` rule's `label` regex is
+  matched against, so a field that read as carrying a label it did not carry was
+  a field the operator never authorized. Both associations were resolved in the
+  looser direction — "is there a label somewhere that mentions this field" — and
+  the page writes the HTML:
+  - A wrapping `<label>` labels its **first labelable descendant**. A second
+    field dropped into the same `<label>` has no label at all, but inherited the
+    first one's, so `label: '^Search$'` authorized `insert_text` into whatever
+    else the page had tucked inside that label.
+  - `for=` names the **first** element in the document with that id. On a page
+    with a duplicate id, every later field answered to the same label while the
+    browser labelled only the first.
+  - `input[type=hidden]` is not labelable, so it neither takes a label nor
+    shields the real field from being labelled.
+  A field with no association now reports no label, which denies a label-keyed
+  rule — the safe direction.
+- **`labeled_control` follows the same rules**, so `is_label_activation` judges
+  the control a label would really activate. `for=` is final when present: a
+  label whose `for` names nothing, or names something unlabelable, activates
+  nothing and no longer falls back to a control it happens to wrap.
 
 ### Changed
 - **`navigate` is handed the browser's serialization of the URL it validated.**

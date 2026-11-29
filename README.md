@@ -365,6 +365,10 @@ a substitute for — the third:
    permitting clicks, or the reverse. Each action
    must be enabled per domain. On each domain, the allowlist mandates a `label` regex, 
    which must match the control's user-visible text (for `click`) or the field's user-visible label (for `insert_text`).
+   An associated `<label>` is resolved the way a browser resolves it — `for=`
+   names the *first* element in the document with that id, and a wrapping
+   `<label>` labels its *first labelable descendant* — so a page cannot make a
+   second field answer to a label it does not carry.
    Any control can be explicitly enabled via `label: '.*'`. The
    denylist vetoes both too; page-injected agent-targeted decoys are always
    refused regardless of the label.

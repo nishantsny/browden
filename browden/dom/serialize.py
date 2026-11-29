@@ -54,6 +54,70 @@ def _labelledby_text(tag) -> str:
     return " ".join(p for p in parts if p)
 
 
+# The HTML spec's *labelable element* set — what a <label> is allowed to label.
+# `input[type=hidden]` is deliberately absent, and that absence carries weight:
+# a hidden input is the one labelable-looking thing a page can place first inside
+# a <label> to change which control the label really names.
+_LABELABLE_TAGS = ("button", "input", "meter", "output", "progress", "select", "textarea")
+
+
+def _attr_str(value) -> str:
+    """One attribute value as a string (bs4 hands back a list for some attrs)."""
+    if isinstance(value, (list, tuple)):
+        return " ".join(str(v) for v in value)
+    return "" if value is None else str(value)
+
+
+def _is_labelable(tag) -> bool:
+    """Whether the browser would let a ``<label>`` label this element."""
+    name = getattr(tag, "name", None)
+    if name not in _LABELABLE_TAGS:
+        return False
+    if name == "input":
+        return (_attr_str(tag.get("type")) or "text").strip().lower() != "hidden"
+    return True
+
+
+def _document_root(tag):
+    root = tag
+    for parent in tag.parents:
+        root = parent
+    return root
+
+
+def _first_labelable_descendant(label):
+    """The control a wrapping ``<label>`` labels: its FIRST labelable descendant.
+
+    The whole rule, and the reason this function exists: a ``<label>`` labels one
+    control, not every field inside it. A page that drops a second field into the
+    same label gives that field no label at all.
+    """
+    for descendant in label.descendants:
+        if _is_labelable(descendant):
+            return descendant
+    return None
+
+
+def _labeled_control_of(label):
+    """The control ``label`` labels, by the browser's rules, or ``None``.
+
+    ``for=`` wins outright when it is present: it names *the first element in the
+    document* with that id, and the label labels nothing at all when that element
+    is not labelable. The page does not get a second chance at an implicit
+    association — otherwise ``<label for="ghost">`` around a checkbox would read
+    as labelling the checkbox, which no browser does.
+    """
+    fid = _attr_str(label.get("for"))
+    if fid:
+        target = _document_root(label).find(attrs={"id": fid})
+        return target if target is not None and _is_labelable(target) else None
+    return _first_labelable_descendant(label)
+
+
+def _label_text(label) -> str:
+    return " ".join(label.get_text(separator=" ", strip=True).split())
+
+
 def _field_label(tag) -> str:
     """The text of the ``<label>`` associated with a form field, or "".
 
@@ -62,23 +126,44 @@ def _field_label(tag) -> str:
     idref) or a ``<label>`` ancestor that wraps the field. We resolve it so the
     ``write-text`` guard (``mcp.validator.intent.field_label_matches``) can match a
     field by the label a human reads next to it. Only computed for form fields.
+
+    **This is an authorization input, so it answers the browser's question, not a
+    looser one.** ``field_label`` is what a ``write-text`` rule's ``label`` regex
+    is matched against, so a field that reads as carrying a label it does not
+    actually carry is a field the operator never authorized. Both associations are
+    therefore checked in the direction that matters — *does this label label THIS
+    field* — rather than "is there a label somewhere that mentions this field's
+    id", which a page can arrange for two fields at once:
+
+    * ``for=`` names the **first** element in the document with that id. On a page
+      with a duplicate id, every later field answered to the same label while the
+      browser labelled only the first.
+    * A wrapping label labels its **first labelable descendant**. A second field
+      inside the same ``<label>`` has no label; before this it inherited the
+      first one's, so ``label: '^Search$'`` authorized typing into whatever else
+      the page had tucked inside that label.
+
+    No label resolves to "", which denies a label-keyed rule — the safe direction.
     """
     if getattr(tag, "name", None) not in ("input", "textarea", "select"):
         return ""
-    fid = tag.get("id")
-    if isinstance(fid, (list, tuple)):
-        fid = " ".join(str(v) for v in fid)
-    if fid:
-        root = tag
-        for parent in tag.parents:
-            root = parent
+    if not _is_labelable(tag):
+        return ""
+    root = _document_root(tag)
+    fid = _attr_str(tag.get("id"))
+    # Explicit association, but only if this field is the element that id names.
+    if fid and root.find(attrs={"id": fid}) is tag:
         lab = root.find("label", attrs={"for": fid})
         if lab is not None:
-            return " ".join(lab.get_text(separator=" ", strip=True).split())
-    # A wrapping <label> (implicit association) — the field sits inside the label.
+            return _label_text(lab)
+    # Implicit association — the field sits inside the label. The nearest <label>
+    # ancestor is the only candidate; if it labels something else, this field has
+    # no label rather than the enclosing text.
     for parent in tag.parents:
         if getattr(parent, "name", None) == "label":
-            return " ".join(parent.get_text(separator=" ", strip=True).split())
+            if not _attr_str(parent.get("for")) and _first_labelable_descendant(parent) is tag:
+                return _label_text(parent)
+            return ""
     return ""
 
 
@@ -101,25 +186,21 @@ def _labeled_control(tag) -> dict:
     then unclickable and unfocusable, and the label is the only real affordance.
 
     The click guard must know *what* such a label would activate before allowing
-    the click, so we resolve it here: by ``for=`` idref, or by a control the label
-    wraps. Extraction only — whether the resolved control may be activated is
-    policy, and lives in ``mcp.validator.intent.is_label_activation``.
+    the click, so we resolve it here with :func:`_labeled_control_of` — the same
+    association rules :func:`_field_label` uses, read in the same direction. In
+    particular ``for=`` is final when present: a label whose ``for`` names
+    nothing, or names something unlabelable, activates nothing, and does not fall
+    back to a control it happens to wrap.
+
+    Extraction only — whether the resolved control may be activated is policy, and
+    lives in ``mcp.validator.intent.is_label_activation``, which admits only a
+    real radio or checkbox. A label resolving to some other labelable control is
+    reported faithfully here and refused there.
     """
     if getattr(tag, "name", None) != "label":
         return {}
-    target = None
-    fid = tag.get("for")
-    if isinstance(fid, (list, tuple)):
-        fid = " ".join(str(v) for v in fid)
-    if fid:
-        root = tag
-        for parent in tag.parents:
-            root = parent
-        target = root.find(attrs={"id": fid})
+    target = _labeled_control_of(tag)
     if target is None:
-        # Implicit association — the control sits inside the label.
-        target = tag.find(["input", "select", "textarea"])
-    if getattr(target, "name", None) not in ("input", "select", "textarea"):
         return {}
     return {
         "tag": target.name,
