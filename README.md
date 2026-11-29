@@ -206,7 +206,7 @@ verbatim; it is globally unique and routes itself to the right profile (multiple
 | --- | --- |
 | `list_profiles` | List the profiles: each one's `profile_dir`, its `source` (`allowlist`, or `runtime` for a profile only named by a `new_blank_tab` call since the server started), its `description` (verbatim from the allowlist; `none, created at runtime` for runtime ones), and which is the default. Call it to pick a profile before `new_blank_tab` |
 | `list_tabs` | List every open tab across all profiles |
-| `new_blank_tab` | Open a new tab (optionally in a chosen `profile_dir`; `incognito: true` for a tab that starts signed out, with its own cookie jar discarded when the last incognito tab closes — same profile, so the same rules apply; `software_webgl: true` for a profile whose Chrome rasterises WebGL in software on a GPU-less host, which relaunches that Chrome and so closes its other tabs — it defaults to `false`, so pass it on every tab of such a session) |
+| `new_blank_tab` | Open a new tab (optionally in a chosen `profile_dir`; `incognito: true` for a tab that starts signed out, with its own cookie jar discarded when the last incognito tab closes — same profile, so the same rules apply). The result reports the WebGL mode in force as `software_webgl` and, as `relaunched`, whether reaching it replaced that profile's Chrome — the mode itself is the operator's `infra.software_webgl`, not a parameter |
 | `select_tab` | Focus a tab by `id` |
 | `navigate` | Point a tab at a URL (gated by the read allowlist) |
 | `close_tab` | Close a tab by `id` |
@@ -662,6 +662,20 @@ Key points of the flow:
   profile closes with it, along with logins held only in session cookies. Turn
   it off with `infra.auto_restart_on_chrome_update: false`. Not on Windows,
   where Chrome's `--version` prints nothing.
+- **Software WebGL is one global switch**, `infra.software_webgl` (default
+  `false`). On a host with no GPU Chrome offers no WebGL at all, and a browser
+  advertising zero WebGL is a bot signal some sites refuse to serve data to;
+  turning the key on starts every Chrome with `--enable-unsafe-swiftshader`, so
+  WebGL rasterises in software. It is deliberately not a `new_blank_tab`
+  parameter and not a per-profile key: whether this machine has a usable GPU is
+  a fact about the machine. Chrome can only be given the flag as it starts, so
+  the mode is applied at launch and the server remembers what it launched each
+  profile's Chrome with. When a hot reload changes the key, each session's next
+  reaper tick (and its next `new_blank_tab`, whichever comes first) finds a
+  browser whose mode is stale and replaces it under the driver lock — **its tabs
+  close with it** and their ids stop working, exactly as a Chrome-update restart
+  does. A session already in the configured mode is left strictly alone, so the
+  ordinary path never pays for the check.
 - **The backend** is the only code that imports a browser library. It launches
   Chrome *itself* — a plain `google-chrome --user-data-dir=… --remote-debugging-
   port=…` subprocess — and *attaches* Selenium over the DevTools port. It

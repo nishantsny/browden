@@ -44,7 +44,7 @@ class FakeBackend:
         self.live: set[str] | None = {"h1", "h2"}  # ids list_handles reports; None -> it raises
         self.close_raises = None  # set to an exception instance to simulate failure
         self.running = True  # what is_running reports
-        self.software_webgl = False  # the mode set_software_webgl last left
+        self.software_webgl = False  # the mode this browser was launched with
         self.relaunches: list[bool] = []  # modes it was asked to switch to
         self.updated = False  # what restart_if_updated reports (and "does")
 
@@ -902,6 +902,125 @@ async def test_at_the_cap_reclaim_never_restarts_chrome():
         await s.new_blank_tab(max_tabs=2)
 
     assert "restart_if_updated" not in backend.calls
+
+
+# -- the tick's software-WebGL convergence (infra.software_webgl) -------------
+#
+# The mode can only be chosen on Chrome's command line, so a hot-reloaded edit
+# reaches a *running* browser only by replacing it. The tick compares the config
+# with the mode the browser was launched with (what the backend remembers), not
+# with the previous config value, so a session launched under an older config
+# converges too. The tab-opening half is in test/unit/mcp/test_software_webgl_tool.py.
+
+def _webgl_session(backend, mode):
+    """A session whose ``infra.software_webgl`` getter reads ``mode`` (a callable or bool)."""
+    get = mode if callable(mode) else (lambda: mode)
+    return BrowserSessionManager(backend, namespace="ns", start_reaper=False,
+                                 software_webgl=get)
+
+
+@pytest.mark.asyncio
+async def test_reaper_relaunches_a_chrome_whose_webgl_mode_is_stale(monkeypatch):
+    _ticks(monkeypatch, 1)
+    backend = FakeBackend()                     # running, launched with it off
+    s = _webgl_session(backend, True)           # the operator turned the key on
+    s._registry.touch("h1")
+    s._registry.touch("h2")
+    s._cache._entries["h1"] = object()  # type: ignore[assignment]
+
+    await _run_reaper(s)
+
+    assert backend.relaunches == [True]
+    # The replaced browser's windows are gone, so none of them may stay tracked
+    # or cached — the same collateral an update restart costs.
+    assert s._registry.tracked_ids() == []
+    assert "h1" not in s._cache._entries
+
+
+@pytest.mark.asyncio
+async def test_reaper_leaves_a_chrome_already_in_the_configured_mode_alone(monkeypatch):
+    _ticks(monkeypatch, 2)
+    backend = FakeBackend()
+    backend.software_webgl = True               # launched with it on...
+    s = _webgl_session(backend, True)           # ...and the config still says on
+    s._registry.touch("h1")
+
+    await _run_reaper(s)
+
+    assert ("set_software_webgl", True) in backend.calls  # checked...
+    assert backend.relaunches == []                       # ...and nothing replaced
+    assert s._registry.tracked_ids() == ["h1"]
+
+
+@pytest.mark.asyncio
+async def test_reaper_relaunches_once_and_then_leaves_the_new_browser_alone(monkeypatch):
+    # Three ticks under an unchanging config: the comparison is against the mode
+    # the browser was launched with, so once it has been replaced there is
+    # nothing left to converge.
+    _ticks(monkeypatch, 3)
+    backend = FakeBackend()
+    s = _webgl_session(backend, True)
+
+    await _run_reaper(s)
+
+    assert backend.relaunches == [True]
+
+
+@pytest.mark.asyncio
+async def test_reaper_re_reads_the_webgl_key_every_tick(monkeypatch):
+    # A getter, like the interval and the update switch: an edit lands on the
+    # next tick without restarting the server.
+    _ticks(monkeypatch, 2)
+    switch = iter([False, True])
+    backend = FakeBackend()
+    s = _webgl_session(backend, lambda: next(switch))
+
+    await _run_reaper(s)
+
+    assert backend.relaunches == [True]  # nothing on the first tick, then the edit
+
+
+@pytest.mark.asyncio
+async def test_reaper_converges_the_webgl_mode_even_with_auto_restart_off(monkeypatch):
+    # infra.auto_restart_on_chrome_update is about Chrome upgrades; the mode is
+    # the operator asking for it by name, so it is checked either way.
+    _ticks(monkeypatch, 1)
+    backend = FakeBackend()
+    s = BrowserSessionManager(backend, namespace="ns", start_reaper=False,
+                              auto_restart_on_chrome_update=lambda: False,
+                              software_webgl=lambda: True)
+
+    await _run_reaper(s)
+
+    assert "restart_if_updated" not in backend.calls
+    assert backend.relaunches == [True]
+
+
+@pytest.mark.asyncio
+async def test_reaper_survives_a_failing_webgl_check(monkeypatch):
+    _ticks(monkeypatch, 2)
+    backend = FakeBackend()
+    backend.set_software_webgl = lambda enabled: (_ for _ in ()).throw(RuntimeError("no driver"))
+    s = _webgl_session(backend, True)
+
+    await _run_reaper(s)
+
+    assert backend.calls.count("list_handles") == 2  # both ticks still swept
+
+
+@pytest.mark.asyncio
+async def test_webgl_check_is_skipped_when_the_session_stays_busy():
+    # Like the sweep and the update check: never replaces the browser under a
+    # request, and gives up quietly (the next tick retries).
+    backend = FakeBackend()
+    s = _webgl_session(backend, True)
+    s._registry.touch("h1")
+
+    await s._lock.acquire()  # never released: the session stays busy
+    await s._restart_if_software_webgl_changed_locked(timeout=0.05)  # must not raise
+
+    assert backend.relaunches == []
+    assert s._registry.tracked_ids() == ["h1"]
 
 
 # -- per-session tab cap (max_tabs) -----------------------------------------

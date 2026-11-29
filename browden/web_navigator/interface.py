@@ -107,13 +107,17 @@ class WebNavigatorBackend(ABC):
         On a host with no GPU, a browser that cannot reach a hardware renderer
         offers no WebGL at all unless it is told to rasterise it in software.
         Some sites read that absence as a bot signal and refuse to serve data,
-        so the mode is selectable per profile rather than fixed.
+        so the mode is selectable (``infra.software_webgl``) rather than fixed.
 
         It is a launch-time choice, so a change means a new browser: implementations
         stop the running one and start the next in the requested mode, returning
         True when they did. Asking for the mode already in force must do nothing
-        and return False, so a caller may pass its preference on every tab it
-        opens. All of the session's tabs die with the old browser.
+        and return False, so the session layer may assert the configured mode as
+        often as it likes. All of the session's tabs die with the old browser.
+
+        ``software_webgl_enabled`` reads back what was last asked for, which is
+        the mode the running browser was launched with — so the session layer can
+        tell a stale browser from one that already matches the config.
         """
 
     @abstractmethod

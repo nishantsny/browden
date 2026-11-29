@@ -103,6 +103,40 @@ All notable changes to browden are documented here. The format follows
   nothing and no longer falls back to a control it happens to wrap.
 
 ### Changed
+- **BREAKING: `software_webgl` is no longer a `new_blank_tab` parameter.** It is
+  now the single global config key `infra.software_webgl` (a boolean, default
+  `false`), hot-reloaded like the rest of the `infra` section. A call that still
+  passes `software_webgl` is an error, and no caller can choose the mode per tab
+  or per call any more.
+
+  The parameter was a footgun, because each call re-asserted the mode for the
+  whole Chrome process: leaving it out on a *later* tab of a session that needed
+  it asked for software WebGL to be off again, which relaunched that profile's
+  Chrome and closed every tab in it. The thing being chosen was never per-tab
+  either — whether this host has a usable GPU is a fact about the machine — so it
+  belongs where the other process-wide knobs live, next to
+  `auto_restart_on_chrome_update`.
+
+  The server now remembers the mode it launched each profile's Chrome with and
+  converges a running browser on the config: every `new_blank_tab` asserts the
+  configured mode before it opens the tab, and each session's reaper tick
+  (`infra.reap_interval_seconds`, 2h by default) replaces a Chrome whose launched
+  mode no longer matches the key — under the driver lock, so never mid-request,
+  and whichever comes first. The comparison is against what the browser was
+  *launched* with rather than against the previous config value, so a server
+  restart, a session started under an older config, and an edit made while
+  nothing was running all converge the same way. The check is not gated by
+  `auto_restart_on_chrome_update` (that key is about Chrome upgrades), and a
+  session already in the configured mode is left strictly alone.
+
+  **A relaunch closes that profile's tabs** and their ids stop working, exactly
+  as it did when the parameter caused one, and as a Chrome-update restart does:
+  expected collateral of a launch-time flag, now documented in the README, the
+  `infra` samples and the `new_blank_tab` docstring. The result still reports the
+  mode in force as `software_webgl` and whether reaching it relaunched the
+  browser as `relaunched`. Turning the key on buys what it always did — on a
+  GPU-less host Chrome offers no WebGL at all, and a browser advertising zero
+  WebGL is a bot signal that gets order-data XHRs refused ([#29]).
 - **`navigate` is handed the browser's serialization of the URL it validated.**
   `validate_url` returns what the browser will actually request, so a host-only
   URL gains its root path (`amazon.com` → `https://amazon.com/`) and a space is

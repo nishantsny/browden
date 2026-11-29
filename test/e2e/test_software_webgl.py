@@ -7,11 +7,18 @@ replaced underneath it, which is what this checks: Chrome's own command line is
 read back from ``/proc``, so the assertion is about the process on this host
 rather than about what the code intended to pass it.
 
+The mode comes from ``infra.software_webgl``, a single process-wide allowlist
+key, so a session is built here with a getter over a dict the test flips —
+exactly what a hot reload does to a live session. Both ways a running browser
+converges on an edit are covered: the next ``new_blank_tab``, and (with a live
+reaper on a fast interval) a tick in a session nobody is opening tabs in.
+
 Deliberately *not* asserted here: that the flag makes ``getContext('webgl')``
 work. It does on a GPU-less headful host (measured on the deployment box), but
 headless Chrome rasterises WebGL in software whether or not the flag is given,
 so an assertion on WebGL availability would pass for the wrong reason in CI.
 """
+import asyncio
 import os
 import re
 import sys
@@ -28,6 +35,8 @@ from gates import OPEN_READ_GATE
 sys.path.insert(0, os.path.dirname(__file__))
 
 FLAG = "--enable-unsafe-swiftshader"
+REAP_INTERVAL = 0.2
+PATIENCE_SECONDS = 15.0
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -65,8 +74,34 @@ def profile(tmp_path):
 
 
 @pytest.fixture
-def session(new_backend, profile):
-    return BrowserSessionManager(new_backend(profile), namespace="e2e", start_reaper=False)
+def config():
+    """The live ``infra.software_webgl`` value; assign ``config["software_webgl"]`` to edit it."""
+    return {"software_webgl": False}
+
+
+@pytest.fixture
+def make_session(new_backend, profile, config):
+    """``make(reaper=False) -> manager`` reading the mode off ``config``; reaper cancelled after."""
+    made: list[BrowserSessionManager] = []
+
+    def make(reaper: bool = False):
+        manager = BrowserSessionManager(
+            new_backend(profile), namespace="e2e", start_reaper=reaper,
+            reap_interval_seconds=lambda: REAP_INTERVAL,
+            software_webgl=lambda: config["software_webgl"])
+        made.append(manager)
+        return manager
+
+    yield make
+
+    for manager in made:
+        if manager._reaper_task is not None:
+            manager._reaper_task.cancel()
+
+
+@pytest.fixture
+def session(make_session):
+    return make_session()
 
 
 def _browser_command_line(profile_dir):
@@ -101,8 +136,17 @@ def _launched_with_flag(profile_dir):
     return FLAG in line
 
 
-async def _open(session, **kwargs):
-    return await session.new_blank_tab(max_tabs=10, **kwargs)
+async def _open(session):
+    return await session.new_blank_tab(max_tabs=10)
+
+
+async def _wait_until(predicate, message: str) -> None:
+    deadline = asyncio.get_running_loop().time() + PATIENCE_SECONDS
+    while asyncio.get_running_loop().time() < deadline:
+        if predicate():
+            return
+        await asyncio.sleep(0.05)
+    pytest.fail(f"timed out after {PATIENCE_SECONDS:g}s waiting for: {message}")
 
 
 @pytest.mark.asyncio
@@ -115,11 +159,26 @@ async def test_the_default_browser_runs_without_the_flag(session, profile):
 
 
 @pytest.mark.asyncio
-async def test_asking_for_software_webgl_relaunches_chrome_with_the_flag(session, profile):
+async def test_the_first_chrome_is_started_in_the_configured_mode(make_session, config, profile):
+    config["software_webgl"] = True
+    session = make_session()
+
+    tab = await _open(session)
+
+    # The key was on before anything launched, so the mode costs no relaunch at
+    # all: Chrome is simply started with the flag.
+    assert tab["software_webgl"] is True
+    assert tab["relaunched"] is False
+    assert _launched_with_flag(profile)
+
+
+@pytest.mark.asyncio
+async def test_turning_the_key_on_relaunches_chrome_with_the_flag(session, config, profile):
     await _open(session)
     assert not _launched_with_flag(profile)
 
-    tab = await _open(session, software_webgl=True)
+    config["software_webgl"] = True          # the operator's edit, hot-reloaded
+    tab = await _open(session)
 
     assert tab["software_webgl"] is True
     assert tab["relaunched"] is True
@@ -127,9 +186,10 @@ async def test_asking_for_software_webgl_relaunches_chrome_with_the_flag(session
 
 
 @pytest.mark.asyncio
-async def test_the_relaunched_browser_still_works(session, site):
-    await _open(session, software_webgl=True)
-    tab = await _open(session, software_webgl=True)
+async def test_the_relaunched_browser_still_works(session, config, site):
+    await _open(session)
+    config["software_webgl"] = True
+    tab = await _open(session)
 
     # A tab in the replaced browser navigates and reads like any other: the
     # switch must not leave the session half-attached.
@@ -141,11 +201,12 @@ async def test_the_relaunched_browser_still_works(session, site):
 
 
 @pytest.mark.asyncio
-async def test_the_old_tabs_id_dies_with_the_browser_it_belonged_to(session, site):
+async def test_the_old_tabs_id_dies_with_the_browser_it_belonged_to(session, config, site):
     doomed = await _open(session)
     await session.navigate(f"{site}/page", id=doomed["id"], gate=OPEN_READ_GATE)
 
-    await _open(session, software_webgl=True)
+    config["software_webgl"] = True
+    await _open(session)
 
     # Honest failure rather than a silent answer from some other tab.
     result = await session.navigate(f"{site}/page", id=doomed["id"], gate=OPEN_READ_GATE)
@@ -154,25 +215,29 @@ async def test_the_old_tabs_id_dies_with_the_browser_it_belonged_to(session, sit
 
 
 @pytest.mark.asyncio
-async def test_asking_for_the_mode_already_in_force_keeps_the_tabs(session, site):
-    await _open(session, software_webgl=True)
-    keeper = await _open(session, software_webgl=True)
+async def test_an_unchanged_config_keeps_the_tabs(make_session, config, site):
+    config["software_webgl"] = True
+    session = make_session()
+    keeper = await _open(session)
 
-    second = await _open(session, software_webgl=True)
+    second = await _open(session)
 
     assert second["relaunched"] is False
-    # The earlier tab is still live and drivable, so a caller may pass its
-    # preference on every tab without losing work.
+    # The earlier tab is still live and drivable: asserting the mode on every
+    # tab must cost nothing while the config stands still.
     result = await session.navigate(f"{site}/page", id=keeper["id"], gate=OPEN_READ_GATE)
     assert result["id"] == keeper["id"]
 
 
 @pytest.mark.asyncio
-async def test_turning_it_off_again_relaunches_without_the_flag(session, profile):
-    await _open(session, software_webgl=True)
+async def test_turning_it_off_again_relaunches_without_the_flag(make_session, config, profile):
+    config["software_webgl"] = True
+    session = make_session()
+    await _open(session)
     assert _launched_with_flag(profile)
 
-    tab = await _open(session, software_webgl=False)
+    config["software_webgl"] = False
+    tab = await _open(session)
 
     assert tab["software_webgl"] is False
     assert tab["relaunched"] is True
@@ -180,18 +245,23 @@ async def test_turning_it_off_again_relaunches_without_the_flag(session, profile
 
 
 @pytest.mark.asyncio
-async def test_a_plain_call_asks_for_it_off_again(session, profile, site):
-    await _open(session, software_webgl=True)
-    doomed = await _open(session, software_webgl=True)
-    assert _launched_with_flag(profile)
-
-    plain = await _open(session)
-
-    # The parameter defaults to false, so leaving it out is a request, not
-    # silence: this browser is replaced by one without the flag, and the tabs
-    # of the opted-in session go with it.
-    assert plain["relaunched"] is True
-    assert plain["software_webgl"] is False
+async def test_a_reaper_tick_converges_a_session_nobody_opens_tabs_in(make_session, config, profile):
+    """The other half: the edit lands without the session being driven at all."""
+    session = make_session(reaper=True)
+    tab = await _open(session)
+    first = session._backend._chrome_proc
     assert not _launched_with_flag(profile)
-    result = await session.navigate(f"{site}/page", id=doomed["id"], gate=OPEN_READ_GATE)
-    assert "error" in result
+
+    config["software_webgl"] = True
+    # Both, not just the exit: the process is gone while the teardown is still
+    # running off the loop, before the tick gets back to dropping the tabs.
+    await _wait_until(lambda: first.poll() is not None and not session._registry.tracked_ids(),
+                      "the tick to replace the stale-mode Chrome and forget its tabs")
+
+    # The tab the agent held is gone with its browser (expected collateral), and
+    # the next call gets a Chrome running in the configured mode.
+    assert (await session.select_tab(tab["id"]))["error"]
+    fresh = await _open(session)
+    assert fresh["id"] != tab["id"]
+    assert _launched_with_flag(profile)
+    assert session._backend._chrome_proc is not first

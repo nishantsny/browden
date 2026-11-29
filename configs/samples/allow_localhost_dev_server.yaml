@@ -56,3 +56,13 @@ infra:
   # it launched (an upgrade does not replace the running browser). Its tabs
   # close with it; the next launch runs the new version.
   auto_restart_on_chrome_update: true
+  # Whether every Chrome rasterises WebGL in software
+  # (--enable-unsafe-swiftshader). A host with no GPU offers no WebGL at all
+  # otherwise, which some sites read as a bot signal and refuse to serve data
+  # to. One switch for the whole machine — not per tab, not per profile — since
+  # a host either has a usable GPU or it does not. Off by default: it hands page
+  # scripts a software shader JIT, which is Chrome's own reason for gating it.
+  # The flag can only be given to Chrome as it starts, so changing this key
+  # relaunches each running Chrome (at its next sweep, or its next
+  # new_blank_tab) and closes that profile's tabs with it.
+  software_webgl: false

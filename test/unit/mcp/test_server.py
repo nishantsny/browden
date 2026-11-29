@@ -1,4 +1,5 @@
 import importlib
+import inspect
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
 
 import pytest
@@ -14,6 +15,10 @@ def test_server_instructions_state_concurrency_contract():
     assert "concurrent requests" in ins  # the serialize-within-a-session contract
     assert "verbatim" in ins  # spells out the tab-id pass-back contract
     assert "list_profiles" in ins  # how the agent learns which profile to use
+    # The WebGL mode is the operator's config, so the instructions must not
+    # send the agent looking for a parameter that no longer exists.
+    assert "software_webgl=true" not in ins
+    assert "infra.software_webgl" in ins
 
 
 def test_tab_entry_point_docs_state_the_concurrency_contract():
@@ -353,6 +358,48 @@ async def test_new_blank_tab_hands_the_session_a_live_auto_restart_switch(monkey
         monkeypatch.setattr(server, "_refresher", RuntimeConfigurationRefresher.static(
             BrowdenRuntimeConfiguration({"infra": {"auto_restart_on_chrome_update": False}})))
         assert enabled() is False
+
+
+@pytest.mark.asyncio
+async def test_new_blank_tab_hands_the_session_a_live_software_webgl_switch(monkeypatch):
+    """`infra.software_webgl` reaches the session as a getter, not a snapshot.
+
+    It is the only way the operator can choose the mode — the tool takes no
+    parameter for it — and the session re-reads it on every tick and every tab,
+    so turning the key on must be visible through the getter the store was
+    handed, with no new session and no server restart.
+    """
+    import browden.mcp.server as server
+    from browden.configs.loader import RuntimeConfigurationRefresher
+    from browden.mcp.validator import BrowdenRuntimeConfiguration
+    importlib.reload(server)
+
+    session = _fake_session(new_blank_tab={"id": "pre-h1"})
+    with patch.object(server._store, "get_or_create_session", return_value=session) as get_session:
+        monkeypatch.setattr(server, "_refresher", RuntimeConfigurationRefresher.static(
+            BrowdenRuntimeConfiguration({})))
+        await server.new_blank_tab(profile_dir=None)
+
+        enabled = get_session.call_args.kwargs["software_webgl"]
+        assert enabled() is False  # off by default
+
+        monkeypatch.setattr(server, "_refresher", RuntimeConfigurationRefresher.static(
+            BrowdenRuntimeConfiguration({"infra": {"software_webgl": True}})))
+        assert enabled() is True
+
+
+@pytest.mark.asyncio
+async def test_new_blank_tab_takes_no_software_webgl_parameter():
+    """The mode is the operator's config, so the tool must not accept it per call."""
+    import browden.mcp.server as server
+    importlib.reload(server)
+
+    assert "software_webgl" not in inspect.signature(server.new_blank_tab).parameters
+
+    session = _fake_session(new_blank_tab={"id": "pre-h1"})
+    with patch.object(server._store, "get_or_create_session", return_value=session):
+        with pytest.raises(TypeError):
+            await server.new_blank_tab(software_webgl=True)
 
 
 @pytest.mark.asyncio
