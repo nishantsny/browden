@@ -1,6 +1,7 @@
 import re
 from dataclasses import dataclass
 
+from ...common.key_chord import canonical_key
 from .intent import normalize_accept
 from .popularity import PopularityAllowlist
 from .tranco import canonical_host
@@ -160,9 +161,12 @@ def _page_rule_from_mapping(rule: dict, *, want_label: bool, where: str) -> Page
         raise ValueError(f"{where}: 'label' is only meaningful for a write action")
     field_ids = frozenset(str(x) for x in (rule.get("field_ids") or []))
     # `keys` is only meaningful for the press-key action; other actions never set
-    # it. Parsed generically here (kept as authored strings) — the press-key gate
-    # is what enforces "must be a control key" and "must authorize the pressed key".
-    keys = frozenset(str(k) for k in (rule.get("keys") or []))
+    # it. Stored in canonical chord form (modifier order fixed — see
+    # common.key_chord) so the gate compares like with like. A key press-key would
+    # never send is kept as authored: it can never equal a canonical request, so
+    # it authorizes nothing. The press-key gate is what enforces "must be a
+    # sendable key" and "must authorize the pressed key".
+    keys = frozenset(canonical_key(str(k)) or str(k) for k in (rule.get("keys") or []))
     # Only `is True`: the schema insists on a boolean, and anything else must not
     # read as an opt-in to hidden controls.
     hidden_input = rule.get("hidden_input") is True

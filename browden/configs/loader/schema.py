@@ -150,14 +150,14 @@ def _check_positive_int(value, where: str) -> None:
 
 
 def _check_keys(keys, where: str) -> None:
-    # A shape check only: the control-key allowlist (validator.ACTIVATION_KEYS) is
-    # enforced at action time by the press-key gate, which refuses any non-control
-    # key regardless of config — so a typo'd key here just never authorizes; it is
-    # never a way to send a character key.
+    # A shape check only: what press-key may ever send (common.key_chord: control
+    # keys, Backspace/Delete, modifier chords; never a character or paste) is
+    # enforced at action time by the press-key gate, regardless of config — so a
+    # typo'd key here just never authorizes; it is never a way to send a character.
     if not isinstance(keys, list) or not keys or not all(isinstance(x, str) and x for x in keys):
         raise ConfigError(
-            f"{where}.keys: must be a non-empty list of control-key names "
-            f"(e.g. ['Enter', 'ArrowDown'])")
+            f"{where}.keys: must be a non-empty list of key names or chords "
+            f"(e.g. ['Enter', 'ArrowDown', 'Shift+ArrowRight'])")
 
 
 def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: bool,

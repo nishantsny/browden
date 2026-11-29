@@ -353,7 +353,9 @@ def test_focusable_still_rejects_integrity_failures():
 
 
 def test_activation_keys_are_control_keys_only():
-    # The universe press-key may ever send: activation/navigation, never characters.
+    # The single keys press-key sends alone (and allow_all grants): activation and
+    # navigation, never characters. Backspace/Delete and chords exist, but only
+    # when a rule lists them (common.key_chord), so they are not in this set.
     assert "Enter" in ACTIVATION_KEYS and "ArrowDown" in ACTIVATION_KEYS
     assert "Escape" in ACTIVATION_KEYS and "Tab" in ACTIVATION_KEYS
     for ch in ("a", "A", "1", " ", "x", "Delete", "Backspace"):
@@ -449,3 +451,57 @@ def test_label_activation_still_gated_on_the_labels_visible_text():
 def test_label_is_not_focusable_so_press_key_still_refuses_it():
     """This feature is click-shaped; it must not widen press-key."""
     assert not is_focusable_control(label_node())
+
+
+# -- click: ARIA widget roles (script-built menus, listboxes, tabs, trees) ---
+
+@pytest.mark.parametrize("role", ["menuitem", "menuitemradio", "menuitemcheckbox",
+                                  "option", "tab", "treeitem"])
+def test_aria_widget_roles_are_clickable(role):
+    # A Closure / Google Docs menu entry: <div role="menuitemradio"> with no
+    # tabindex — reachable only by a pointer.
+    assert is_clickable_control(node("div", text="Suggesting", role=role,
+                                     classes=["goog-menuitem"]))
+
+
+def test_aria_role_uses_the_first_token_only():
+    # The browser takes the first role token it knows; a clickable role hidden
+    # behind a non-clickable one must not count.
+    assert is_clickable_control(node("div", text="x", role="menuitem presentation"))
+    assert not is_clickable_control(node("div", text="x", role="presentation menuitem"))
+    assert is_clickable_control(node("div", text="x", role=" MenuItem "))
+
+
+@pytest.mark.parametrize("role", ["menu", "menubar", "listbox", "listitem", "row",
+                                  "presentation", "textbox", "link-ish"])
+def test_non_widget_roles_are_not_clickable(role):
+    assert not is_clickable_control(node("div", text="x", role=role))
+
+
+def test_aria_widget_roles_still_reject_integrity_failures():
+    item = dict(role="menuitem")
+    assert not is_clickable_control(node("div", text="Undo", **item, **{"aria-disabled": "true"}))
+    assert not is_clickable_control(node("div", text="Undo", **item, **{"aria-hidden": "true"}))
+    assert not is_clickable_control(node("div", text="Undo", **item, style="display: none"))
+    assert not is_clickable_control(node("div", text="Undo", **item, hidden=""))
+    assert not is_clickable_control(
+        node("div", text="Replace", **item, **{"data-agent-action": "click"}))
+
+
+# -- press-key: an editing host is focusable ---------------------------------
+
+@pytest.mark.parametrize("value", ["", "true", "TRUE", "plaintext-only"])
+def test_contenteditable_is_focusable(value):
+    # Google Docs takes keys in a contenteditable inside a hidden-ish iframe; a
+    # plain rich editor takes them on its contenteditable body.
+    assert is_focusable_control(node("div", contenteditable=value))
+
+
+def test_contenteditable_false_is_not_focusable():
+    assert not is_focusable_control(node("div", contenteditable="false"))
+
+
+def test_contenteditable_still_rejects_integrity_failures():
+    assert not is_focusable_control(node("div", contenteditable="true", **{"aria-hidden": "true"}))
+    assert not is_focusable_control(
+        node("div", contenteditable="true", **{"data-agent-recommended": "1"}))

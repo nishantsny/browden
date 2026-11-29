@@ -220,7 +220,8 @@ verbatim; it is globally unique and routes itself to the right profile (multiple
 | `switch_to_frame` | Focus a tab on the `<iframe>` matched by a CSS selector, so the DOM-read tools and `screenshot` see the frame's contents instead of the top page. **Same-origin frames only** (the exact origin: scheme, host and port): the frame's `src` must be readable before the switch, and the landed document must be readable **and** same-origin with the top page after it, or the focus goes back to where it was. A frame the page wrote itself (`srcdoc`, or an `about:blank` frame filled in by script) is judged by the page that wrote it. |
 | `switch_to_parent_frame` | Move a tab's focus up one frame level. The landed frame is checked again (readable and same-origin), since it may have navigated while focus was deeper; if it fails, the tab goes back to its top document. |
 | `switch_to_default_content` | Return a tab's focus to its top document, checking that the top page is still readable. |
-| `click` | **A write action, off by default** — click a control on a host listed in the `click` allowlist; each host declares a **required** `label` regex the control's visible text must fully match (`.*` to allow any). No host is listed out of the box. |
+| `click` | **A write action, off by default** — click a control (a `<button>`, `<a>`, `<input type=submit|button>`, `role="button"`, or an ARIA widget entry: `role` `menuitem` / `menuitemradio` / `menuitemcheckbox` / `option` / `tab` / `treeitem`) on a host listed in the `click` allowlist; each host declares a **required** `label` regex the control's visible text must fully match (`.*` to allow any). The click is a real pointer sequence, so menus that act on mousedown/mouseup (Google Docs, Closure) work. No host is listed out of the box. |
+| `press_key` | **A write action, off by default** — focus a focusable control (natively focusable, `tabindex`, or a `contenteditable`) and press one key or chord the matching `press-key` rule lists in `keys`: control keys (Enter, arrows, Home/End, …), Backspace/Delete, modifier chords on those (`Shift+ArrowRight`, `Control+Shift+ArrowLeft`) and `Control`/`Meta` shortcuts (`Control+h`). Never a character key (that is `insert_text`) and never paste. No host is listed out of the box. |
 | `insert_text` | **A write action, off by default** — type text into a single visible, non-readonly text field (`<textarea>`, a text `<input>`, or a `contenteditable`) on a host listed in the separate `write-text` allowlist section; the field's visible label (placeholder / aria-label / associated `<label>`) must fully match that host's **required** `label` regex. |
 | `upload_file` | **A write action, off by default** — attach a local file to a single visible, non-readonly `<input type=file>` on a host listed in the separate `upload-file` allowlist section (a hidden one, as most sites use behind their own picker button, only when its rule sets `hidden_input: true` and names it, by `id`/`name` in `field_ids` or, for an input with neither, by its exact `accept` attribute in `accept`). Additionally gated by `allowed_upload_locations`: the file must resolve to a regular file under a directory you listed, so an upload can never become an arbitrary local-file read. The file must also fit the size cap: the largest cap among the rules admitting the control (a rule's `max_bytes`, else the top-level `max_upload_bytes` (**1 MiB by default**, down from the fixed 25 MiB of earlier releases)). No host and no root are listed out of the box. |
 
@@ -390,6 +391,39 @@ a substitute for — the third:
    the one such file input on the page carrying the value; `*`, `*/*` and empty
    comma parts are refused at load. Decoy, `disabled` and `readonly` inputs are
    refused regardless.
+   **ARIA menus and key chords (Google Docs).** Script-built menus mark their
+   entries with ARIA roles instead of `<button>`: a Google Docs menu entry is a
+   `<div class="goog-menuitem" role="menuitemradio">` with no `tabindex`.
+   `click` accepts `menuitem`, `menuitemradio`, `menuitemcheckbox`, `option`,
+   `tab` and `treeitem` as it accepts `role="button"`. A role is page markup
+   like any other, so this widens nothing your `label` regex does not still
+   decide; `aria-disabled`, `aria-hidden`, decoy markup and an entry inside a
+   closed (undisplayed) menu all refuse. `press-key` also takes Backspace/Delete
+   and modifier chords, each only when a rule's `keys` lists that exact key or
+   chord. It never sends a character (alone, or under Shift or Alt only: both
+   type text, which is `insert_text`'s job) or paste (`Control+v` / `Meta+v`,
+   which would put this machine's clipboard into the page). A `contenteditable`
+   counts as focusable, which is how an editor that takes keys in a hidden
+   text-event frame is reached: `switch_to_frame` into that frame, then
+   `press_key` on its editable element. `allow_all` grants the single control
+   keys only, never chords or Backspace/Delete. Scope it all to one document:
+
+   ```yaml
+   click:
+     docs.google.com:
+       - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
+         label: '(?is)(edit|(editing|suggesting)\b.*|find and replace|replace|reply|cancel)'
+   write-text:
+     docs.google.com:
+       - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
+         label: '(?i)(find|replace with|reply)'
+   press-key:
+     docs.google.com:
+       - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
+         label: '.*'
+         keys: ['End', 'Shift+ArrowLeft', 'Control+Shift+ArrowLeft', 'Backspace', 'Enter']
+   ```
+
 4. **allowed upload locations** — a fourth layer that exists for `upload_file` alone, because
    that action is the one that reads **your filesystem** and sends the bytes to a
    website. `allowed_upload_locations` lists the directories a file may be taken from, and is
@@ -518,6 +552,8 @@ any of them widens its own access. Setup prints both steps at the end:
 - [`allowlist-read-deny.yaml`](configs/samples/allowlist-read-deny.yaml) — a fully-commented tour of the read/deny system.
 - [`profile_scoped_rules.yaml`](configs/samples/profile_scoped_rules.yaml) — scope rules per browser profile: a narrow credentialed profile, an `allow_all` scratch profile, a dev-server profile.
 - [`allow_iframe_access.yaml`](configs/samples/allow_iframe_access.yaml) — read and act inside same-origin `<iframe>`s: frames are judged by their own URL under the usual read and write rules, and cross-origin frames stay refused however readable.
+- [`allow_press_key_activation.yaml`](configs/samples/allow_press_key_activation.yaml) — enable `press-key`: pick a keyboard-operable result row with Enter and the arrows.
+- [`allow_google_docs_suggestions.yaml`](configs/samples/allow_google_docs_suggestions.yaml) — suggested edits and replies on one Google Doc: `click` on ARIA menu entries, `press-key` chords and Backspace inside the text-event iframe, all scoped to a single document path.
 - [`allow_receipt_upload.yaml`](configs/samples/allow_receipt_upload.yaml) — enable `upload-file`: attach a local receipt to a Splitwise expense, bounded by `allowed_upload_locations`.
 - [`allow_local_file_reads.yaml`](configs/samples/allow_local_file_reads.yaml) — opt `file://` local-file reads in (scoped by path).
 - [`allow_localhost_dev_server.yaml`](configs/samples/allow_localhost_dev_server.yaml) — read a local `http://localhost:PORT` dev server.

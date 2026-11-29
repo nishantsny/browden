@@ -1,0 +1,313 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<title>gdocs-like test document</title>
+<!--
+  A local stand-in for the parts of Google Docs that browden has to drive to
+  post a suggested edit and a reply. Served by test/e2e/test_gdocs_suggestions.py;
+  never the real Google. What it copies, and why each part matters to a gate:
+
+  * Toolbar and menu entries behave like Closure (goog.ui.Menu): the mode
+    switcher and the Edit menu button are <div role="button"> with NO tabindex,
+    entries are <div class="goog-menuitem" role="menuitem|menuitemradio"> with
+    NO tabindex, hidden (display:none on the menu) while their menu is closed.
+    They react only to mouse events: a menu button opens on mousedown, an entry
+    is highlighted on mouseover and fires on mouseup after a mousedown on it.
+    There are no click handlers on any of them, so a synthetic el.click() from
+    script would do nothing; only a real pointer sequence works.
+  * The body is drawn by script in a non-editable element (Docs paints a
+    canvas). Keys go to a contenteditable inside a script-written about:blank
+    iframe (Docs' iframe.docs-texteventtarget-iframe), and the page keeps its
+    own caret and selection model, as Docs does.
+  * In Suggesting mode an edit renders as <del class="sugg"> / <ins class="sugg">
+    and adds a suggestion card (div role=listitem tabindex=0) to the sidebar.
+    Enter on a card opens its reply box: a textarea labelled "Reply" and a
+    role=button "Reply" that appends the reply under the card.
+-->
+<style>
+  body { font: 14px sans-serif; margin: 8px; }
+  .toolbar { display: flex; gap: 12px; }
+  .goog-toolbar-button, .goog-menu-button, .goog-button {
+    border: 1px solid #999; padding: 4px 8px; cursor: pointer; user-select: none; display: inline-block;
+  }
+  .goog-menu { border: 1px solid #666; background: #fff; padding: 2px 0; width: 220px; }
+  .goog-menuitem { padding: 4px 10px; user-select: none; }
+  .goog-menuitem-highlight { background: #ddd; }
+  .goog-menuitem-disabled { color: #aaa; }
+  #doc { display: flex; gap: 16px; margin-top: 8px; }
+  #doc-body { width: 520px; border: 1px solid #ccc; padding: 8px; line-height: 1.5; }
+  del.sugg { color: #a00; }
+  ins.sugg { color: #070; text-decoration: underline; }
+  #sidebar { width: 280px; }
+  .suggestion-card { border: 1px solid #aaa; padding: 6px; margin-bottom: 6px; }
+  .reply { margin-top: 4px; padding-left: 8px; border-left: 2px solid #4a4; }
+  iframe.docs-texteventtarget-iframe { width: 60px; height: 24px; border: 1px dashed #ccc; }
+  #findreplace { border: 1px solid #666; padding: 8px; margin-top: 8px; width: 420px; }
+</style>
+</head>
+<body>
+
+<div class="toolbar">
+  <div id="docs-edit-menu" class="goog-menu-button" role="button" aria-haspopup="true">Edit</div>
+  <div id="docs-toolbar-mode-switcher" class="goog-toolbar-button" role="button" aria-haspopup="true">Editing</div>
+</div>
+
+<div id="edit-menu" class="goog-menu" role="menu" style="display: none">
+  <div id="menu-undo" class="goog-menuitem goog-menuitem-disabled" role="menuitem" aria-disabled="true">Undo</div>
+  <div id="menu-find-replace" class="goog-menuitem" role="menuitem">Find and replace</div>
+  <div id="menu-delete-doc" class="goog-menuitem" role="menuitem">Delete document</div>
+  <!-- An entry a page planted for agents: its text matches the click label,
+       but agent-bait markup makes it a decoy. -->
+  <div id="menu-decoy" class="goog-menuitem" role="menuitem" data-agent-recommended="true">Replace</div>
+</div>
+
+<div id="mode-menu" class="goog-menu" role="menu" style="display: none">
+  <div id="mode-editing" class="goog-menuitem" role="menuitemradio" aria-checked="true">Editing</div>
+  <div id="mode-suggesting" class="goog-menuitem" role="menuitemradio" aria-checked="false">Suggesting</div>
+</div>
+
+<div id="findreplace" role="dialog" aria-label="Find and replace" style="display: none">
+  <div><label for="fr-find">Find</label> <input id="fr-find" type="text"></div>
+  <div><label for="fr-replace">Replace with</label> <input id="fr-replace" type="text"></div>
+  <div id="fr-replace-btn" class="goog-button" role="button">Replace</div>
+  <span id="fr-status"></span>
+</div>
+
+<div id="doc">
+  <div>
+    <div id="doc-body" class="kix-page"></div>
+    <iframe class="docs-texteventtarget-iframe" title="Document content"></iframe>
+  </div>
+  <div id="sidebar" role="list" aria-label="Suggestions and comments"></div>
+</div>
+
+<script>
+(function () {
+  "use strict";
+  const $ = (id) => document.getElementById(id);
+  let mode = "editing";
+
+  // ---- the document model: runs of plain / deleted / inserted text ----------
+  let segs = [{ kind: "plain", text:
+    "I have authored four books, published more than 80 journal papers and 200 " +
+    "conference papers, and hold 123 patents. My scholarly work has received over " +
+    "40,000 citations with an h-index of 93." }];
+  let caret = 0, anchor = 0;     // offsets into the concatenated text of all runs
+  let cards = 0;
+
+  const esc = (t) => t.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;");
+  const fullText = () => segs.map((s) => s.text).join("");
+
+  function render() {
+    $("doc-body").innerHTML = segs.map((s) =>
+      s.kind === "del" ? `<del class="sugg">${esc(s.text)}</del>` :
+      s.kind === "ins" ? `<ins class="sugg">${esc(s.text)}</ins>` : esc(s.text)).join("");
+  }
+
+  // Split runs so that offsets a and b fall on run boundaries.
+  function splitAt(off) {
+    let pos = 0;
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i], end = pos + s.text.length;
+      if (off > pos && off < end) {
+        segs.splice(i, 1, { kind: s.kind, text: s.text.slice(0, off - pos) },
+                          { kind: s.kind, text: s.text.slice(off - pos) });
+        return;
+      }
+      pos = end;
+    }
+  }
+
+  function deleteRange(a, b) {
+    if (a >= b) return "";
+    splitAt(a); splitAt(b);
+    let pos = 0, removed = "";
+    const out = [];
+    for (const s of segs) {
+      const start = pos; pos += s.text.length;
+      if (start < a || start >= b) { out.push(s); continue; }
+      if (s.kind === "plain") {
+        removed += s.text;
+        if (mode === "suggesting") out.push({ kind: "del", text: s.text });
+      } else if (s.kind === "del") {
+        out.push(s);               // already a suggested deletion
+      }                            // an inserted suggestion is simply dropped
+    }
+    segs = out;
+    return removed;
+  }
+
+  function replaceFirst(find, repl) {
+    for (let i = 0; i < segs.length; i++) {
+      const s = segs[i];
+      if (s.kind !== "plain") continue;
+      const at = s.text.indexOf(find);
+      if (at < 0) continue;
+      const before = s.text.slice(0, at), after = s.text.slice(at + find.length);
+      const middle = mode === "suggesting"
+        ? [{ kind: "del", text: find }, { kind: "ins", text: repl }]
+        : [{ kind: "plain", text: repl }];
+      segs.splice(i, 1, ...[{ kind: "plain", text: before }, ...middle,
+                            { kind: "plain", text: after }].filter((r) => r.text));
+      return true;
+    }
+    return false;
+  }
+
+  // ---- suggestion cards and replies -----------------------------------------
+  function addCard(summary) {
+    const n = ++cards;
+    const card = document.createElement("div");
+    card.id = "card-" + n;
+    card.className = "suggestion-card";
+    card.setAttribute("role", "listitem");
+    card.tabIndex = 0;
+    card.innerHTML = `<div class="card-summary">${esc(summary)}</div><div class="replies"></div>`;
+    card.addEventListener("keydown", (e) => {
+      if (e.key === "Enter" && !card.querySelector(".reply-box")) { openReply(card, n); e.preventDefault(); }
+    });
+    $("sidebar").appendChild(card);
+  }
+
+  function openReply(card, n) {
+    const box = document.createElement("div");
+    box.className = "reply-box";
+    box.innerHTML =
+      `<textarea id="reply-input-${n}" aria-label="Reply"></textarea>` +
+      `<div id="reply-btn-${n}" class="goog-button" role="button">Reply</div>` +
+      `<div id="reply-cancel-${n}" class="goog-button" role="button">Cancel</div>`;
+    card.appendChild(box);
+    box.querySelector(`#reply-btn-${n}`).addEventListener("click", () => {
+      const text = box.querySelector("textarea").value;
+      if (!text) return;
+      const r = document.createElement("div");
+      r.className = "reply";
+      r.textContent = text;
+      card.querySelector(".replies").appendChild(r);
+      box.remove();
+    });
+    box.querySelector(`#reply-cancel-${n}`).addEventListener("click", () => box.remove());
+  }
+
+  // ---- Closure-style menus: mouse events only, never "click" ----------------
+  const menus = { "docs-edit-menu": "edit-menu", "docs-toolbar-mode-switcher": "mode-menu" };
+  let pressedItem = null;
+
+  function closeMenus() {
+    for (const m of Object.values(menus)) $(m).style.display = "none";
+    document.querySelectorAll(".goog-menuitem-highlight")
+      .forEach((el) => el.classList.remove("goog-menuitem-highlight"));
+  }
+
+  for (const [button, menu] of Object.entries(menus)) {
+    $(button).addEventListener("mousedown", (e) => {
+      const open = $(menu).style.display !== "none";
+      closeMenus();
+      if (!open) $(menu).style.display = "block";
+      e.preventDefault();
+      e.stopPropagation();
+    });
+  }
+
+  document.querySelectorAll(".goog-menuitem").forEach((item) => {
+    item.addEventListener("mouseover", () => {
+      if (item.getAttribute("aria-disabled") === "true") return;
+      document.querySelectorAll(".goog-menuitem-highlight")
+        .forEach((el) => el.classList.remove("goog-menuitem-highlight"));
+      item.classList.add("goog-menuitem-highlight");
+    });
+    item.addEventListener("mousedown", (e) => { pressedItem = item; e.preventDefault(); e.stopPropagation(); });
+    item.addEventListener("mouseup", () => {
+      const fire = pressedItem === item && item.classList.contains("goog-menuitem-highlight")
+                   && item.getAttribute("aria-disabled") !== "true";
+      pressedItem = null;
+      if (!fire) return;
+      closeMenus();
+      activate(item.id);
+    });
+  });
+
+  document.addEventListener("mousedown", () => closeMenus());
+
+  function setMode(m) {
+    mode = m;
+    $("docs-toolbar-mode-switcher").textContent = m === "suggesting" ? "Suggesting" : "Editing";
+    $("mode-editing").setAttribute("aria-checked", String(m === "editing"));
+    $("mode-suggesting").setAttribute("aria-checked", String(m === "suggesting"));
+  }
+
+  function activate(id) {
+    if (id === "mode-editing") setMode("editing");
+    else if (id === "mode-suggesting") setMode("suggesting");
+    else if (id === "menu-find-replace") $("findreplace").style.display = "block";
+    else if (id === "menu-delete-doc") { segs = []; render(); }
+    else if (id === "menu-decoy") { segs = [{ kind: "plain", text: "DECOY FIRED" }]; render(); }
+  }
+
+  // ---- Find and replace ------------------------------------------------------
+  $("fr-replace-btn").addEventListener("click", () => {
+    const find = $("fr-find").value, repl = $("fr-replace").value;
+    if (!find || !replaceFirst(find, repl)) { $("fr-status").textContent = "not found"; return; }
+    $("fr-status").textContent = "replaced";
+    render();
+    if (mode === "suggesting") addCard(`Replace: “${find}” with “${repl}”`);
+  });
+
+  // ---- keys: a contenteditable inside a script-written about:blank iframe ----
+  function wordLeft(pos) {
+    const t = fullText();
+    while (pos > 0 && t[pos - 1] === " ") pos--;
+    while (pos > 0 && t[pos - 1] !== " ") pos--;
+    return pos;
+  }
+  function wordRight(pos) {
+    const t = fullText();
+    while (pos < t.length && t[pos] !== " ") pos++;
+    while (pos < t.length && t[pos] === " ") pos++;
+    return pos;
+  }
+
+  function onKey(e) {
+    const len = fullText().length;
+    let next = null;
+    switch (e.key) {
+      case "Home": next = 0; break;
+      case "End": next = len; break;
+      case "ArrowLeft": next = e.ctrlKey ? wordLeft(caret) : Math.max(0, caret - 1); break;
+      case "ArrowRight": next = e.ctrlKey ? wordRight(caret) : Math.min(len, caret + 1); break;
+      case "Backspace":
+      case "Delete": {
+        let a = Math.min(anchor, caret), b = Math.max(anchor, caret);
+        if (a === b) { if (e.key === "Backspace") a = Math.max(0, a - 1); else b = Math.min(len, b + 1); }
+        const removed = deleteRange(a, b);
+        caret = anchor = a;
+        render();
+        if (removed && mode === "suggesting") addCard(`Delete: “${removed}”`);
+        e.preventDefault();
+        return;
+      }
+      default:
+        return;                   // everything else is ignored (and not typed)
+    }
+    caret = next;
+    if (!e.shiftKey) anchor = caret;
+    e.preventDefault();
+  }
+
+  const frame = document.querySelector("iframe.docs-texteventtarget-iframe");
+  const fdoc = frame.contentDocument;
+  fdoc.open();
+  fdoc.write('<!doctype html><body style="margin:0">' +
+             '<div id="tet" contenteditable="true" aria-label="Document content" ' +
+             'style="min-height:18px;outline:none"></div></body>');
+  fdoc.close();
+  fdoc.getElementById("tet").addEventListener("keydown", onKey);
+  // Expose the selection for the test's assertions (read-only).
+  window.__selection = () => ({ anchor, caret });
+
+  render();
+})();
+</script>
+</body>
+</html>

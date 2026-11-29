@@ -20,11 +20,11 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from urllib.parse import urlparse
 
+from ...common.key_chord import KeyRefused, parse_key
 from .access_rule_set import BrowdenAccessRuleSet
 from .allowlist import PageRule
 from .errors import ValidationError
 from .intent import (
-    ACTIVATION_KEYS,
     accept_matches,
     classify_anchor_target,
     field_id_matches,
@@ -149,11 +149,11 @@ def validate_write_text_target(access_rules: BrowdenAccessRuleSet, url: str,
 
 def validate_press_key_target(access_rules: BrowdenAccessRuleSet, url: str,
                               css_selector: str, found: dict, key: str) -> None:
-    """Gates 2, 2b and 3 for ``press-key`` — focusability, control-key, then label+key.
+    """Gates 2, 2b and 3 for ``press-key`` — focusability, sendable key, then label+key.
 
     ``url`` is the tab's live URL; ``found`` is the ``query_selector_all(limit=2)``
-    result for ``css_selector``; ``key`` is the W3C ``key`` value the caller wants
-    to send. Raises :class:`ValidationError` on the first failing gate; returns
+    result for ``css_selector``; ``key`` is the W3C ``key`` value, or a
+    ``Mod+Key`` chord, the caller wants to send. Raises :class:`ValidationError` on the first failing gate; returns
     ``None`` when the key press is authorized. Gate 1 (host + page section) is
     :func:`check_action_host`, run first by the :class:`WriteGate`, exactly as for ``click``.
     """
@@ -166,22 +166,27 @@ def validate_press_key_target(access_rules: BrowdenAccessRuleSet, url: str,
             "selected element is not a focusable control (or is a "
             "hidden/disabled/decoy element) — refusing to press a key")
 
-    # Gate 2b: only control keys ever go through press-key. Character keys are
-    # refused outright — typing text is write-text's job (gated by field label);
-    # letting characters through here would be a text-entry channel that skips it.
-    if key not in ACTIVATION_KEYS:
-        raise ValidationError(
-            f"key {key!r} is not an allowed control key — press-key sends only "
-            f"{sorted(ACTIVATION_KEYS)}; type text with insert_text instead")
+    # Gate 2b: only a sendable key ever goes through press-key — a control key,
+    # Backspace/Delete, or a modifier chord on one of those or on a Control/Meta
+    # shortcut letter (see common.key_chord). Character keys are refused outright:
+    # typing text is write-text's job (gated by field label), and letting
+    # characters through here would be a text-entry channel that skips it. Paste
+    # is refused too: it would insert this machine's clipboard.
+    try:
+        chord = parse_key(key)
+    except KeyRefused as e:
+        raise ValidationError(f"{e} — refusing to press a key") from None
 
     # Gate 3: some page rule matching THIS url must both admit the control (its
-    # visible-text label matches) AND list this key. Authority is per page and per
-    # key — a rule that allows Enter on the picker doesn't thereby allow Escape,
-    # and one that allows a control here does not leak onto another page.
+    # visible-text label matches) AND list this exact key or chord. Authority is
+    # per page and per key — a rule that allows Enter on the picker doesn't
+    # thereby allow Escape, Shift+ArrowRight doesn't imply ArrowRight, and one
+    # that allows a control here does not leak onto another page. Both sides are
+    # compared in canonical form, so modifier order in either spelling is moot.
     p = urlparse(url)
     rules = access_rules.rules_for("press-key", p.hostname or "", p.path, p.query, p.fragment)
-    if not any(r.label is not None and label_matches(node, r.label) and key in r.keys
-               for r in rules):
+    if not any(r.label is not None and label_matches(node, r.label)
+               and chord.canonical in r.keys for r in rules):
         raise ValidationError(
             f"no press-key rule authorizes key {key!r} on this control for "
             f"{p.hostname or ''}{p.path or '/'} — refusing to press a key")

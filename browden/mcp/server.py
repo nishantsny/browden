@@ -394,9 +394,16 @@ async def click(css_selector: str, id: str) -> dict:
          you opt in.
       2. ``css_selector`` must resolve to exactly one element that is a real,
          visible, non-decoy clickable control — a ``<button>``, ``role="button"``,
+         an ARIA widget entry (``role`` ``menuitem``, ``menuitemradio``,
+         ``menuitemcheckbox``, ``option``, ``tab`` or ``treeitem`` — e.g. a
+         Google Docs / Closure menu entry, which has no tabindex),
          ``<input type=submit|button>``, or an ``<a>`` anchor (an agent-targeted
-         decoy, or a hidden/disabled element, is refused). This gate judges
-         element *integrity*, not intent. A ``<label>`` bound to a radio or
+         decoy, or a hidden/disabled element — ``aria-disabled="true"``,
+         ``aria-hidden="true"``, ``display:none``, or inside a closed menu — is
+         refused). This gate judges element *integrity*, not intent. The click
+         is a real pointer sequence (pointerdown, mousedown, pointerup, mouseup,
+         click), so menus that act on mousedown/mouseup rather than on the
+         ``click`` event work. A ``<label>`` bound to a radio or
          checkbox also counts: pages routinely hide the native input in CSS and
          draw the visible control on the label, so the label is the only thing a
          human — or this tool — can click. Target it directly
@@ -552,24 +559,37 @@ async def upload_file(css_selector: str, file_path: str, id: str) -> dict:
 @_mcp_tool
 @_tool
 async def press_key(css_selector: str, key: str, id: str) -> dict:
-    """Focus an element on a tab and press a single control key — the press-key action.
+    """Focus an element on a tab and press a control key or chord — the press-key action.
 
     The keyboard counterpart of ``click``, for controls a coordinate click can't
     reach: elements the page made keyboard-operable (a ``tabindex`` list row, an
-    ARIA widget) rather than a ``<button>``/``<a>``. Four server-side gates, all
-    default-deny, must pass:
+    ARIA widget) rather than a ``<button>``/``<a>``, and editors that take their
+    keys in a ``contenteditable`` (Google Docs' text-event target, inside
+    ``iframe.docs-texteventtarget-iframe``: enter it with ``switch_to_frame``).
+    Four server-side gates, all default-deny, must pass:
       1. The tab's host must be listed under the ``press-key`` section of the
          allowlist (and not on the denylist) — a section separate from ``click``
          and ``write-text``.
       2. ``css_selector`` must resolve to exactly one element that is a real,
-         visible, non-decoy *focusable* control (natively focusable, or carrying
-         ``tabindex``). A bare ``<div onclick>`` with no ``tabindex`` is refused —
-         it isn't focusable. Integrity, not intent.
-      3. ``key`` must be a control key (Enter/Space/Tab/Escape/arrows/Home/End/
-         Page{Up,Down}) — never a character key; typing text is ``insert_text``'s
-         job, gated separately by field label.
+         visible, non-decoy *focusable* control (natively focusable, a
+         ``contenteditable``, or carrying ``tabindex``). A bare ``<div onclick>``
+         with no ``tabindex`` is refused — it isn't focusable. Integrity, not intent.
+      3. ``key`` must be sendable: a control key (Enter/Space/Tab/Escape/arrows/
+         Home/End/Page{Up,Down}), Backspace or Delete, either one under modifiers
+         (``"Shift+ArrowRight"``, ``"Control+Shift+ArrowLeft"``, ``"Shift+End"``),
+         or a ``Control``/``Meta`` shortcut on a lowercase letter or digit
+         (``"Control+h"``, ``"Control+Alt+m"``). Modifiers are ``Control``,
+         ``Alt``, ``Shift``, ``Meta``, joined with ``+``. Never a character key,
+         nor one under Shift or Alt alone (both type text — ``insert_text``'s
+         job, gated separately by field label), and never paste
+         (``Control+v``/``Meta+v``: it would insert this machine's clipboard).
       4. Some page rule matching this URL must admit the control (its visible text
-         matches the rule ``label``) AND list ``key`` in that rule's ``keys``.
+         matches the rule ``label``) AND list that exact ``key`` or chord in the
+         rule's ``keys`` (modifier order does not matter). Each chord is its own
+         grant: listing ``Shift+ArrowRight`` does not allow ``ArrowRight``, and
+         Backspace does not allow Delete. An ``allow_all`` profile grants the
+         single control keys only; chords and Backspace/Delete always need a
+         ``keys`` entry.
     Any gate failing raises a ValidationError and nothing is pressed.
 
     DOM cache: ``css_selector`` is matched against the live page, not the cached

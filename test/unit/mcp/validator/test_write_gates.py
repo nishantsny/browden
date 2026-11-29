@@ -197,7 +197,7 @@ def test_press_key_non_focusable_rejected():
 
 def test_press_key_character_key_rejected():
     # A character key is never allowed — that's write-text's job.
-    with pytest.raises(ValidationError, match="not an allowed control key"):
+    with pytest.raises(ValidationError, match="would type a character"):
         validate_press_key_target(_PK, CRONO, "tr", _found(_row()), "a")
 
 
@@ -223,6 +223,92 @@ def test_press_key_decoy_rejected():
 def test_press_key_ambiguous_rejected():
     with pytest.raises(ValidationError, match="ambiguous"):
         validate_press_key_target(_PK, CRONO, "tr", _found(_row(), _row()), "Enter")
+
+
+# -- press-key chords and editing keys: listed exactly, per rule -------------
+
+_DOCS = BrowdenAccessRuleSet({
+    "read": {"enabled": True, "tranco": {"enabled": False},
+             "website_overrides": {"docs.google.com": [".*"]}},
+    "press-key": {"docs.google.com": [
+        {"path": ["^/document/d/DOC1(/.*)?$"], "label": "(?i)document content",
+         # Written in a non-canonical modifier order on purpose; Control+v is
+         # listed to prove paste is refused regardless of config.
+         "keys": ["End", "Shift+Control+ArrowLeft", "Shift+ArrowLeft", "Backspace",
+                  "Control+Alt+m", "Control+v"]},
+    ]},
+    "click": {"docs.google.com": [
+        {"path": ["^/document/d/DOC1(/.*)?$"],
+         "label": "(?i)(editing|suggesting|find and replace|replace|undo)"},
+    ]},
+})
+DOC1 = "https://docs.google.com/document/d/DOC1/edit"
+DOC2 = "https://docs.google.com/document/d/DOC2/edit"
+
+
+def _editor(**attrs):
+    return {"tag": "div", "id": None, "classes": [],
+            "attributes": {"contenteditable": "true", "aria-label": "Document content", **attrs},
+            "text": ""}
+
+
+@pytest.mark.parametrize("key", ["End", "Shift+ArrowLeft", "Backspace", "Control+Alt+m",
+                                 "Control+Shift+ArrowLeft", "Shift+Control+ArrowLeft"])
+def test_press_key_listed_chords_and_editing_keys_pass(key):
+    validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), key)  # no raise
+
+
+@pytest.mark.parametrize("key", ["Delete", "Shift+End", "ArrowLeft", "Shift+ArrowRight",
+                                 "Control+h"])
+def test_press_key_unlisted_chord_or_editing_key_is_refused(key):
+    # Each chord is its own grant: Shift+ArrowLeft listed does not imply
+    # ArrowLeft or Shift+ArrowRight, Backspace does not imply Delete.
+    with pytest.raises(ValidationError, match="no press-key rule authorizes"):
+        validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), key)
+
+
+def test_press_key_paste_is_refused_even_when_listed():
+    with pytest.raises(ValidationError, match="paste"):
+        validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), "Control+v")
+
+
+@pytest.mark.parametrize("key", ["a", "Shift+a", "Alt+e"])
+def test_press_key_character_is_refused_on_an_editor(key):
+    with pytest.raises(ValidationError, match="would type a character"):
+        validate_press_key_target(_DOCS, DOC1, "#tet", _found(_editor()), key)
+
+
+def test_press_key_chord_does_not_leak_to_another_document():
+    with pytest.raises(ValidationError):
+        check_action_host(_DOCS, "press-key", DOC2)
+
+
+def test_press_key_chord_needs_the_rule_label_too():
+    other = _editor(**{"aria-label": "Comment box"})
+    with pytest.raises(ValidationError, match="no press-key rule authorizes"):
+        validate_press_key_target(_DOCS, DOC1, "#x", _found(other), "Backspace")
+
+
+def _menuitem(text, role="menuitemradio", **attrs):
+    return {"tag": "div", "id": None, "classes": ["goog-menuitem"],
+            "attributes": {"role": role, **attrs}, "text": text}
+
+
+def test_click_a_menuitem_by_its_label():
+    validate_click_target(_DOCS, DOC1, "#m", _found(_menuitem("Suggesting")))
+    validate_click_target(_DOCS, DOC1, "#m", _found(_menuitem("Find and replace", role="menuitem")))
+
+
+def test_click_a_menuitem_whose_text_misses_the_label_is_refused():
+    with pytest.raises(ValidationError, match="does not match any click label"):
+        validate_click_target(_DOCS, DOC1, "#m", _found(_menuitem("Delete document", "menuitem")))
+
+
+@pytest.mark.parametrize("attrs", [{"aria-disabled": "true"}, {"aria-hidden": "true"},
+                                   {"style": "display:none"}, {"data-agent-action": "click"}])
+def test_click_an_inert_or_decoy_menuitem_is_refused(attrs):
+    with pytest.raises(ValidationError, match="not a clickable control"):
+        validate_click_target(_DOCS, DOC1, "#m", _found(_menuitem("Undo", "menuitem", **attrs)))
 
 
 # The read-tool gate (is_url_allowed / ensure_url_is_in_allowlist) now lives in
@@ -255,8 +341,18 @@ def test_allow_all_authorizes_a_control_key_but_never_a_character_key():
     node = {"tag": "tr", "id": None, "classes": [], "attributes": {"tabindex": "0"},
             "text": "A row"}
     validate_press_key_target(_SCRATCH, "https://unlisted.test/list", "tr", _found(node), "Enter")
-    with pytest.raises(ValidationError, match="not an allowed control key"):
+    with pytest.raises(ValidationError, match="would type a character"):
         validate_press_key_target(_SCRATCH, "https://unlisted.test/list", "tr", _found(node), "a")
+
+
+@pytest.mark.parametrize("key", ["Backspace", "Delete", "Shift+ArrowRight", "Control+h"])
+def test_allow_all_does_not_grant_chords_or_editing_keys(key):
+    # allow_all grants the single control keys only. A chord or an editing key is
+    # always an explicit `keys` entry in a rule, even in a scratch profile.
+    node = {"tag": "div", "id": None, "classes": [], "attributes": {"contenteditable": "true"},
+            "text": ""}
+    with pytest.raises(ValidationError, match="no press-key rule authorizes"):
+        validate_press_key_target(_SCRATCH, "https://unlisted.test/doc", "div", _found(node), key)
 
 
 def test_allow_all_does_not_authorize_a_click_on_a_denied_host():

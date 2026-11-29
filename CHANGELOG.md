@@ -7,6 +7,45 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`click` reaches ARIA menu entries; `press_key` sends chords and
+  Backspace/Delete, enough to post a suggested edit on a Google Doc.** On a real
+  Doc every route was refused at element integrity. Menu entries such as the
+  mode menu's "Suggesting" or the Edit menu's "Find and replace" are Closure
+  `<div class="goog-menuitem" role="menuitem|menuitemradio">` with no tabindex,
+  so `click` refused them ("not a clickable control") and `press_key` refused
+  them ("not a focusable control"). Selecting text in the canvas-drawn body
+  needs Shift+Arrow, and deleting it needs Backspace, and `press_key` sent
+  single control keys only.
+  - `click` now accepts the ARIA widget roles `menuitem`, `menuitemradio`,
+    `menuitemcheckbox`, `option`, `tab` and `treeitem` as it accepts
+    `role="button"`, judged on the first `role` token. The same checks apply:
+    one visible, enabled, non-decoy match whose text fully matches the rule's
+    `label`. `aria-disabled`, `aria-hidden`, `display:none`, decoy markup and an
+    entry inside a closed (undisplayed) menu refuse. The click was already a
+    real pointer sequence (pointerdown/mousedown/pointerup/mouseup/click), which
+    is what Closure menus listen for; the new e2e pins it with entries that
+    react to nothing else.
+  - `press_key` takes `Backspace`, `Delete`, and `Mod+…+Key` chords on a
+    control or editing key (`Shift+ArrowRight`, `Control+Shift+ArrowLeft`,
+    `Shift+End`), plus `Control`/`Meta` shortcuts on a lowercase letter or digit
+    (`Control+h`, `Control+Alt+m`). Each is sent only if a matching rule's
+    `keys` lists that exact key or chord (modifier order is canonicalized, so
+    `Shift+Control+End` = `Control+Shift+End`). Never sendable, whatever a rule
+    lists: a character key, alone or under Shift or Alt only (they type text,
+    which is `insert_text`'s job, gated by the field's label), and paste
+    (`Control+v`/`Meta+v`, which would put this machine's clipboard into the
+    page). `allow_all` still grants the single control keys only.
+  - A `contenteditable` counts as focusable for `press_key`, so an editor that
+    takes keys in a text-event frame (Google Docs'
+    `iframe.docs-texteventtarget-iframe`) is reached by `switch_to_frame`, then
+    `press_key` on its editable element, under the rules for the frame's URL.
+  - New sample `allow_google_docs_suggestions.yaml`, scoped to one document
+    path, and an e2e on a local Google-Docs-like page that runs the whole
+    workflow through the MCP tools (switch to Suggesting, Find and replace,
+    select and delete a sentence with chords, reply on the suggestion card)
+    and checks the refusals leave the page unchanged.
+
 ## [1.11.0] — 2026-11-24
 
 ### Added

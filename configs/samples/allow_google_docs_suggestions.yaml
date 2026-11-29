@@ -1,0 +1,85 @@
+# browden access policy — suggested edits and replies on ONE Google Doc.
+#
+# LIVE RELOAD: browden re-reads this file about every 10s while it runs, so edits
+# take effect without a restart. A save that doesn't parse (mid-edit, bad YAML) is
+# ignored and the last valid version stays in force.
+#
+# A worked example for a script-built editor. Google Docs needs three things the
+# simpler samples don't:
+#
+#   * `click` on ARIA menu entries. The mode switcher (#docs-toolbar-mode-switcher)
+#     is a <div role="button">, and its menu entries ("Editing", "Suggesting
+#     Edits become suggestions") and the Edit menu's entries ("Find and replace",
+#     …) are Closure <div class="goog-menuitem" role="menuitem|menuitemradio">
+#     with no tabindex. `click` accepts the ARIA widget roles menuitem,
+#     menuitemradio, menuitemcheckbox, option, tab and treeitem as it accepts
+#     role="button", with the same checks: one visible, enabled, non-decoy match
+#     (aria-disabled / aria-hidden / agent-bait markup refuse; an entry in a
+#     closed menu is not displayed and refuses). The click is a real pointer
+#     sequence (pointerdown/mousedown/pointerup/mouseup/click), which is what
+#     Closure menus listen for.
+#   * `press-key` chords and editing keys. The body is painted on a canvas; keys
+#     go to a contenteditable inside `iframe.docs-texteventtarget-iframe`, a
+#     same-origin frame the page writes itself. Selecting text there needs
+#     Shift+Arrow chords and deleting it needs Backspace. Each one is sent only
+#     if a rule lists that exact key or chord in `keys`. Never sendable,
+#     whatever a rule lists: a plain character, a character under Shift or Alt
+#     alone (both type text: that is `insert_text`'s job), and paste
+#     (Control+v / Meta+v, which would put this machine's clipboard into the page).
+#   * Everything scoped to one document path. The rules below name a single
+#     document id, so the same authority does not reach any other Doc in the
+#     signed-in account.
+#
+# Two routes to a suggested edit, once the mode switcher reads "Suggesting":
+#   (a) Edit → Find and replace: type the "Find" and "Replace with" inputs
+#       (`insert_text`), then click the dialog's "Replace" button.
+#   (b) `switch_to_frame` into iframe.docs-texteventtarget-iframe, then
+#       `press_key` caret keys + Shift chords on its contenteditable to select,
+#       and Backspace to delete. `switch_to_default_content` to leave.
+# A reply: press Enter on a sidebar card (.docos-anchoreddocoview, tabindex=0)
+# to open its reply box, `insert_text` the reply, click "Reply".
+#
+# Route (b) on the real Google Docs is NOT yet verified live: whether its
+# text-event iframe passes the "visible" checks and how Docs moves its caret
+# under these chords is only known from the local mock in
+# test/e2e/pages/gdocs_like.html. Route (a) uses only controls observed live.
+#
+# Replace DOCUMENT_ID with the id from the Doc's URL
+# (https://docs.google.com/document/d/<id>/edit).
+
+denylist: {}
+
+read:
+  enabled: true
+  # docs.google.com is in the Tranco top sites, so it is readable without an override.
+  tranco:
+    enabled: true
+    top_n: 1000000
+  website_overrides: {}
+
+click:
+  docs.google.com:
+    - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
+      # The mode switcher's own text is the current mode ("Editing" /
+      # "Suggesting"); a menu entry's text includes its subtitle, so the regex
+      # must cover the whole of it. Anything else on the page (Share, File →
+      # Delete, …) is refused.
+      label: '(?is)(edit|(editing|suggesting)\b.*|find and replace|replace|reply|cancel)'
+
+write-text:
+  docs.google.com:
+    - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
+      label: '(?i)(find|replace with|reply)'
+
+press-key:
+  docs.google.com:
+    # The text-event target inside the iframe. The label is matched against
+    # the contenteditable's visible text / aria-label; '.*' here because its
+    # text is whatever is being typed and it has no stable aria-label. Only
+    # the keys listed are sent; each chord is its own grant.
+    - path: ['^/document/d/DOCUMENT_ID(/.*)?$']
+      label: '.*'
+      keys: ['Home', 'End', 'ArrowLeft', 'ArrowRight',
+             'Shift+ArrowLeft', 'Shift+ArrowRight', 'Shift+Home', 'Shift+End',
+             'Control+Shift+ArrowLeft', 'Control+Shift+ArrowRight',
+             'Backspace', 'Enter']

@@ -231,8 +231,9 @@ class WebNavigatorBackend(ABC):
         """Focus the element ``ref`` (from :meth:`target_snapshot`) and press ``key``.
 
         Like :meth:`click_target`. ``key`` is a W3C ``key`` value such as
-        ``"Enter"`` / ``"ArrowDown"``; which keys are allowed is policy, judged by
-        the caller.
+        ``"Enter"`` / ``"ArrowDown"``, or a modifier chord such as
+        ``"Shift+ArrowRight"`` / ``"Control+h"`` (see ``common.key_chord``);
+        which keys are allowed is policy, judged by the caller.
         """
 
     @abstractmethod

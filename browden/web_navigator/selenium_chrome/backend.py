@@ -9,6 +9,7 @@ import urllib.request
 from pathlib import Path
 
 from ...common import secret_portal
+from ...common.key_chord import KeyRefused, parse_key
 from ...common.logger import logger
 from . import cdp
 from ...common.origin import url_origin
@@ -64,8 +65,9 @@ function effectiveUrl() {
 _EFFECTIVE_DOCUMENT_URL_JS = _EFFECTIVE_URL_FN + "return effectiveUrl();"
 
 # W3C `key` value -> the Selenium `Keys` constant that dispatches it. Covers
-# exactly the control keys the press-key gate authorizes (validator.ACTIVATION_KEYS);
-# a key that reaches here outside this map is a caller/gate mismatch and raises.
+# exactly the named base keys common.key_chord admits (control keys + the editing
+# keys) and the modifiers; a key that reaches here outside it is a caller/gate
+# mismatch and raises.
 _SELENIUM_KEYS = {
     "Enter": Keys.ENTER,
     "Space": Keys.SPACE,
@@ -79,7 +81,34 @@ _SELENIUM_KEYS = {
     "End": Keys.END,
     "PageUp": Keys.PAGE_UP,
     "PageDown": Keys.PAGE_DOWN,
+    "Backspace": Keys.BACKSPACE,
+    "Delete": Keys.DELETE,
 }
+_SELENIUM_MODIFIERS = {
+    "Control": Keys.CONTROL,
+    "Alt": Keys.ALT,
+    "Shift": Keys.SHIFT,
+    "Meta": Keys.META,
+}
+
+
+def _selenium_key_sequence(key: str) -> "list[str]":
+    """The ``send_keys`` arguments that press ``key`` (a control key or a chord).
+
+    Parsed by the same :func:`parse_key` the press-key gate judged it with, so a
+    key the gate would refuse never maps to input here either. WebDriver's
+    element-send-keys holds a modifier down from where it appears until the end
+    of the call, so ``[SHIFT, ARROW_RIGHT]`` is one Shift+ArrowRight press and
+    every modifier is released afterwards.
+    """
+    try:
+        chord = parse_key(key)
+    except KeyRefused as e:
+        raise ValueError(f"unsupported key {key!r}: {e}") from None
+    base = chord.base if chord.is_character else _SELENIUM_KEYS.get(chord.base)
+    if base is None:
+        raise ValueError(f"unsupported key {key!r}")
+    return [*(_SELENIUM_MODIFIERS[m] for m in chord.modifiers), base]
 
 
 def _without_fragment(url: str) -> str:
@@ -1121,16 +1150,18 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         except NoSuchWindowException:
             raise TabNotFoundError("there is no active tab to press a key in") from None
         el = self._vet(ref)
-        selenium_key = _SELENIUM_KEYS.get(key)
-        if selenium_key is None:
-            # The gate only lets control keys through; anything else is a bug.
-            raise ValueError(f"unsupported key {key!r}")
+        # The gate only lets sendable keys through; anything else is a bug.
+        sequence = _selenium_key_sequence(key)
         # Focus by reference (not a coordinate click, so no hit-testing — an
         # overlay can't intercept it), then dispatch the key to the now-active
         # element. send_keys targets `el`, which the explicit focus() guarantees is
-        # focused even for non-input controls (a <tr>/<div> a11y widget).
+        # focused even for non-input controls (a <tr>/<div> a11y widget). For a
+        # contenteditable this also keeps the caret: focus() on an element that
+        # already has focus is a no-op, and ChromeDriver moves the caret to the
+        # end only when the element was NOT focused — so a selection built up by
+        # earlier presses survives into this one.
         drv.execute_script("arguments[0].focus();", el)
-        el.send_keys(selenium_key)
+        el.send_keys(*sequence)
         _wait_for_title(drv)
         return {
             "pressed": True,

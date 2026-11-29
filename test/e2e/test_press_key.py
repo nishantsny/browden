@@ -3,7 +3,7 @@
 Goes through ``BrowserSessionManager.press_key`` -> ``GatedPage`` ->
 ``backend.press_key_target`` — the same path the ``press_key`` MCP tool takes — so
 it exercises the live chain: snapshot the one match -> visible/enabled -> JS ``focus()`` + ``send_keys``
-of a control key. The page is a keyboard-operable list of ``<li tabindex>`` rows
+of a control key or chord. The page is a keyboard-operable list of ``<li tabindex>`` rows
 (the shape a coordinate ``click`` can't reach): each row's ``keydown`` handler
 echoes what happened into ``#picked``, so re-querying that echo (the cache is
 invalidated by the press) proves the key actually reached the focused element.
@@ -96,3 +96,47 @@ async def test_ambiguous_selector_refused(session):
     # arbitrary one (the DOM moved under a snapshot that had validated one match).
     with pytest.raises(ValueError, match="matched 3 live elements"):
         await session.press_key(".row", "Enter", id=page["id"], gate=OPEN_GATE)
+
+
+CHORD_HTML = """<html><body>
+  <div id="seen"></div>
+  <div id="ed" contenteditable="true">text</div>
+  <script>
+    document.getElementById('ed').addEventListener('keydown', e => {
+      if (['Shift', 'Control', 'Alt', 'Meta'].includes(e.key)) return;
+      const mods = ['ctrlKey', 'altKey', 'shiftKey', 'metaKey'].filter(m => e[m]).join(',');
+      document.getElementById('seen').textContent += `[${mods}|${e.key}]`;
+      e.preventDefault();
+    });
+  </script>
+</body></html>"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key, seen", [
+    ("Shift+ArrowRight", "[shiftKey|ArrowRight]"),
+    ("Control+Shift+ArrowLeft", "[ctrlKey,shiftKey|ArrowLeft]"),
+    ("Control+h", "[ctrlKey|h]"),
+    ("Control+Alt+m", "[ctrlKey,altKey|m]"),
+    ("Backspace", "[|Backspace]"),
+    ("Delete", "[|Delete]"),
+])
+async def test_chords_and_editing_keys_reach_a_contenteditable_with_their_modifiers(
+        session, key, seen):
+    blank = await session.new_blank_tab(max_tabs=10)
+    page = await session.navigate("data:text/html," + urllib.parse.quote(CHORD_HTML),
+                                  id=blank["id"], gate=OPEN_READ_GATE)
+    await session.press_key("#ed", key, id=page["id"], gate=OPEN_GATE)
+    # A second press proves the modifiers were released after the first.
+    await session.press_key("#ed", "End", id=page["id"], gate=OPEN_GATE)
+    echo = await session.query_selector("#seen", id=page["id"], gate=OPEN_READ_GATE)
+    assert echo["element"]["text"] == seen + "[|End]"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("key", ["Shift+a", "Control+v", "Insert"])
+async def test_the_backend_refuses_unsendable_keys_too(session, key):
+    blank = await session.new_blank_tab(max_tabs=10)
+    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
+    with pytest.raises(ValueError, match="unsupported key"):
+        await session.press_key("#r1", key, id=page["id"], gate=OPEN_GATE)
