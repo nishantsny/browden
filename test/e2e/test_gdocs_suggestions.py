@@ -643,11 +643,18 @@ async def test_a_frame_that_moves_cross_domain_after_entry_is_refused(
         await _ok(mcp, "switch_to_frame", {"css_selector": "#help-frame", "id": doc.tab})
         assert await doc.text("#help-text") == "HELP"
         _ok_click(await doc.click("#help-go"))          # the frame moves to the other origin
-        await asyncio.sleep(2)
 
-        # The next action inside it is refused, and the tab is back at its top.
+        # Poll a read inside the frame until the move lands: the first action
+        # after it is refused, and the tab is back at its top.
+        out = ""
+        for _ in range(40):
+            out = await _call(mcp, "query_selector", {"css_selector": "#help-text", "id": doc.tab})
+            if "gone or has changed" in out:
+                break
+            await asyncio.sleep(0.25)
+        assert "gone or has changed" in out, out
         out = await doc.click("#widget-btn")
-        assert "clicked" not in out and "gone or has changed" in out, out
+        assert "clicked" not in out, out
         assert await doc.text("#docs-toolbar-mode-switcher") == "Editing"
         res = await _ok(mcp, "query_selector", {"css_selector": "#widget-out", "id": doc.tab})
         assert res["found"] is False
@@ -668,4 +675,18 @@ async def test_insert_text_with_webdriver_special_code_points_is_refused(
         assert "special-key code point" in out, out
         res = await _ok(mcp, "query_selector", {"css_selector": "#fr-find", "id": doc.tab})
         assert res["element"]["attributes"].get("value", "") == ""
+        assert await doc.text("#fr-status") == ""
+
+
+
+@pytest.mark.asyncio
+async def test_a_newline_into_the_find_input_is_refused(server, mcp_client_session, site, tmp_path):
+    # The driver presses "\n" as Enter: in a single-line input that would run the
+    # replace (or submit a form) with no press-key rule.
+    async with mcp_client_session(server) as mcp:
+        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
+        _ok_click(await doc.click("#docs-edit-menu"))
+        _ok_click(await doc.click("#menu-find-replace"))
+        out = await doc.type("#fr-find", "four books\n")
+        assert "newline" in out, out
         assert await doc.text("#fr-status") == ""

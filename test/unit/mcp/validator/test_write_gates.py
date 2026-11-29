@@ -1224,3 +1224,41 @@ def test_allow_all_admits_a_hidden_editor():
     url = "https://unlisted.test/doc"
     assert validate_write_text_target(_SCRATCH, url, "#tet", _found(node)) is True
     assert validate_press_key_target(_SCRATCH, url, "#tet", _found(node), "Control+v") is True
+
+
+# -- insert_text values: \n / \r / \t, which the driver presses as Enter / Tab ---
+
+def _field_node(tag, **attrs):
+    return {"tag": tag, "id": None, "classes": [], "attributes": {"aria-label": "Notes", **attrs},
+            "text": ""}
+
+
+_NOTES = BrowdenAccessRuleSet({
+    "read": {"enabled": True, "tranco": {"enabled": False},
+             "website_overrides": {"forms.test": [".*"]}},
+    "write-text": {"forms.test": [{"path": [".*"], "label": "(?i)notes"}]},
+})
+
+
+@pytest.mark.parametrize("value", ["x\n", "a\rb"])
+def test_a_newline_into_a_single_line_input_is_refused(value):
+    from browden.mcp.validator import write_text_gate
+    gate = write_text_gate(_NOTES, value)
+    with pytest.raises(ValidationError, match="newline"):
+        gate.check_element("https://forms.test/f", "#n", _found(_field_node("input", type="text")))
+
+
+@pytest.mark.parametrize("tag, attrs", [("textarea", {}), ("div", {"contenteditable": "true"})])
+def test_a_newline_into_a_multiline_field_is_text(tag, attrs):
+    from browden.mcp.validator import write_text_gate
+    write_text_gate(_NOTES, "line one\nline two").check_element(
+        "https://forms.test/f", "#n", _found(_field_node(tag, **attrs)))   # no raise
+
+
+@pytest.mark.parametrize("tag, attrs", [("input", {"type": "text"}), ("textarea", {}),
+                                        ("div", {"contenteditable": "true"})])
+def test_a_tab_is_refused_in_every_field(tag, attrs):
+    from browden.mcp.validator import write_text_gate
+    with pytest.raises(ValidationError, match="tab"):
+        write_text_gate(_NOTES, "abc\tsecret").check_element(
+            "https://forms.test/f", "#n", _found(_field_node(tag, **attrs)))

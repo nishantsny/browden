@@ -564,6 +564,27 @@ def check_typed_value(value: str) -> None:
             f"(send keys with press_key)")
 
 
+def check_typed_controls(value: str, node: dict) -> None:
+    """Refuse characters the driver would press as Enter or Tab where they act as keys.
+
+    ChromeDriver types ``\n`` / ``\r`` as Enter and ``\t`` as Tab. In a
+    single-line ``<input>`` Enter submits its form — a press-key the rules never
+    granted. Tab moves focus out of any field (an ``<input>``, a ``<textarea>``,
+    an editor), so the rest of the text would go to the next field, which no gate
+    judged. Newlines stay allowed in a ``<textarea>`` and an editor, where they
+    are text.
+    """
+    if "\t" in value:
+        raise ValidationError(
+            "text contains a tab, which the driver presses as Tab (moving focus to "
+            "another field) — refusing to insert text (send Tab with press_key)")
+    if node.get("tag") == "input" and ("\n" in value or "\r" in value):
+        raise ValidationError(
+            "text for a single-line <input> contains a newline, which the driver "
+            "presses as Enter (submitting its form) — refusing to insert text "
+            "(send Enter with press_key)")
+
+
 def write_text_gate(access_rules: BrowdenAccessRuleSet, value: str = "") -> EditorGate:
     """The ``insert_text`` gates for ``value``, bound to ``access_rules``.
 
@@ -577,6 +598,7 @@ def write_text_gate(access_rules: BrowdenAccessRuleSet, value: str = "") -> Edit
 
     def check_element(url: str, css_selector: str, found: dict) -> None:
         control.hidden = _admit_write_text_target(access_rules, url, css_selector, found)
+        check_typed_controls(value, found["elements"][0])
 
     return EditorGate(check_page=check_page, check_element=check_element, control=control)
 

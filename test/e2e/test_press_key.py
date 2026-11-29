@@ -14,7 +14,7 @@ import urllib.parse
 import pytest
 
 from browden.mcp.session_management.browser_session_manager import BrowserSessionManager
-from gates import OPEN_GATE, OPEN_READ_GATE, open_hidden_editor_gate
+from gates import OPEN_FRAME_GATE, OPEN_GATE, OPEN_READ_GATE, open_hidden_editor_gate
 
 HTML = """<html><body>
   <div id="picked"></div>
@@ -196,3 +196,70 @@ async def test_a_hidden_editor_that_keeps_focus_receives_the_text(session):
     await session.press_key("#ok", "Enter", id=page["id"], gate=open_hidden_editor_gate())
     echo = await session.query_selector("#seen", id=page["id"], gate=OPEN_READ_GATE)
     assert echo["element"]["text"] == "hiEnter"
+
+
+
+# The editor sits in a (visible, same-origin) iframe; its focus handler hands
+# focus to an <input> on the PARENT page. The frame's own activeElement stays on
+# the editor, so only the document-has-focus / ancestor-frame checks catch it.
+PARENT_TRAP_HTML = """<html><body>
+  <input id="ptrap" type="text"><div id="trapped"></div>
+  <iframe id="f" style="width:80px;height:40px"></iframe>
+  <script>
+    const t = document.getElementById('ptrap');
+    t.addEventListener('keydown', e => { document.getElementById('trapped').textContent += '[' + e.key + ']'; });
+    t.addEventListener('input', () => { document.getElementById('trapped').textContent += '(' + t.value + ')'; });
+    const d = document.getElementById('f').contentDocument;
+    d.open();
+    d.write('<div id="ed" contenteditable="true" style="width:0;height:0;overflow:hidden"></div>');
+    d.close();
+    d.getElementById('ed').addEventListener('focus', () => t.focus());
+  </script>
+</body></html>"""
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("action", ["insert_text", "press_key"])
+async def test_a_frame_editor_whose_focus_moves_to_the_parent_gets_nothing(session, action):
+    blank = await session.new_blank_tab(max_tabs=10)
+    page = await session.navigate("data:text/html," + urllib.parse.quote(PARENT_TRAP_HTML),
+                                  id=blank["id"], gate=OPEN_READ_GATE)
+    await session.enter_frame("#f", id=page["id"], gate=OPEN_FRAME_GATE)
+    with pytest.raises(ValueError, match="focus moved off the target element"):
+        if action == "insert_text":
+            await session.insert_text("#ed", "secret", id=page["id"], gate=open_hidden_editor_gate())
+        else:
+            await session.press_key("#ed", "Control+v", id=page["id"], gate=open_hidden_editor_gate())
+    await session.switch_to_default_content(id=page["id"], gate=OPEN_FRAME_GATE)
+    trapped = await session.query_selector("#trapped", id=page["id"], gate=OPEN_READ_GATE)
+    assert trapped["element"]["text"] == ""
+
+
+# The editor's handler for the MODIFIER's keydown moves focus away. The check
+# before the base key puts focus back on the admitted editor, so "v" lands there
+# under Control — never in the field the page tried to redirect it to.
+MOD_TRAP_HTML = """<html><body>
+  <input id="trap" type="text"><div id="trapped"></div><div id="seen"></div>
+  <div id="ed" contenteditable="true" style="width:0;height:0;overflow:hidden"></div>
+  <script>
+    const trap = document.getElementById('trap');
+    trap.addEventListener('keydown', e => { document.getElementById('trapped').textContent += '[' + e.key + ']'; });
+    document.getElementById('ed').addEventListener('keydown', e => {
+      if (e.key === 'Control') { trap.focus(); return; }
+      document.getElementById('seen').textContent += (e.ctrlKey ? 'ctrl+' : '') + e.key;
+      e.preventDefault();
+    });
+  </script>
+</body></html>"""
+
+
+@pytest.mark.asyncio
+async def test_a_modifier_keydown_that_moves_focus_does_not_redirect_the_base_key(session):
+    blank = await session.new_blank_tab(max_tabs=10)
+    page = await session.navigate("data:text/html," + urllib.parse.quote(MOD_TRAP_HTML),
+                                  id=blank["id"], gate=OPEN_READ_GATE)
+    await session.press_key("#ed", "Control+v", id=page["id"], gate=open_hidden_editor_gate())
+    trapped = await session.query_selector("#trapped", id=page["id"], gate=OPEN_READ_GATE)
+    assert trapped["element"]["text"] == ""          # "v" never reached the trap field
+    seen = await session.query_selector("#seen", id=page["id"], gate=OPEN_READ_GATE)
+    assert seen["element"]["text"] == "ctrl+v"       # it reached the admitted editor

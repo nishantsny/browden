@@ -1128,8 +1128,7 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             # clearing it is an edit of its own the editor may act on. A
             # displayed field takes the ordinary path below even under the
             # hidden-editor opt-in.
-            for ch in value:
-                self._type_into_focused(drv, el, [ch])
+            self._send_to_hidden_editor(drv, el, [[ch] for ch in value])
             return {"inserted": True, "value": value, "url": drv.current_url, "title": drv.title}
         try:
             el.clear()
@@ -1189,47 +1188,99 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         except StaleElementReferenceException:
             raise ValueError("target element left the page before it could be acted on") from None
 
-    # Focus `el`, then report whether the document's focus is on it (or on an
-    # editing host inside it). A focus/focusin handler runs inside focus(), so a
-    # page that moves focus away has done so by the time this returns.
+    # Focus `el`, then report whether keys sent now would reach it: the focused
+    # element of this document is `el` (or an editing host inside it), this
+    # document has focus, and every ancestor frame has this frame focused — a
+    # handler that moved focus to the parent page leaves this document's
+    # activeElement on `el`, so the inner check alone would not see it. A
+    # focus/focusin handler runs inside focus() (see _send_to_hidden_editor), so
+    # a page that moves focus away has done so by the time this returns.
     _FOCUS_AND_CHECK_JS = """
         const el = arguments[0];
         if (document.activeElement !== el) el.focus();
         const a = document.activeElement;
-        return a === el || (a !== null && el.contains(a));
+        if (!(a === el || (a !== null && el.contains(a)))) return false;
+        if (!document.hasFocus()) return false;
+        let w = window;
+        try {
+            while (w !== w.top) {
+                if (w.parent.document.activeElement !== w.frameElement) return false;
+                w = w.parent;
+            }
+        } catch (e) {
+            return false;
+        }
+        return true;
     """
 
     @classmethod
-    def _type_into_focused(cls, drv, el, sequence: "list[str]") -> None:
-        """Focus ``el`` by reference, then send ``sequence`` to the focused element.
-
-        For a hidden editor the gate admitted. Element-send-keys would refuse a
-        zero-size target as not interactable, so the keys go to the active
-        element instead — and are sent only after checking that the active
-        element still IS ``el`` (or inside it). A page's focus handler could
-        otherwise move focus to an element no gate judged (another field, another
-        frame), and the text, the chord or a paste would land there. Callers send
-        text one character per call, so a page that moves focus mid-typing stops
-        the typing at the next character. A modifier in the sequence is held from
-        where it appears to the end and then released, as with element-send-keys.
-        """
-        # A window without OS focus (headless, or a headed Chrome behind another
-        # window) defers focus events until the first key arrives — so a page's
-        # focus handler would run AFTER the check below, and the key would follow
-        # it to wherever it moved focus. Focus emulation makes the page behave as
-        # focused, so those handlers run inside focus(), before the check.
-        drv.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": True})
+    def _check_focus(cls, drv, el) -> None:
         if not drv.execute_script(cls._FOCUS_AND_CHECK_JS, el):
             raise ValueError(
-                "focus moved off the target element when it was focused — refusing to "
-                "send keys to an element the gate did not judge")
-        held = [k for k in sequence if k in _SELENIUM_MODIFIERS.values()]
-        chain = ActionChains(drv)
-        for k in sequence:
-            chain = chain.key_down(k) if k in held else chain.send_keys(k)
-        for k in reversed(held):
-            chain = chain.key_up(k)
-        chain.perform()
+                "focus moved off the target element — refusing to send keys to an "
+                "element the gate did not judge")
+
+    @classmethod
+    def _send_to_hidden_editor(cls, drv, el, steps: "list[list[str]]") -> None:
+        """Send each key sequence in ``steps`` to the hidden editor ``el``, checking focus first.
+
+        For a hidden editor the gate admitted. Element-send-keys would refuse a
+        zero-size target as not interactable, so keys go to the browser's focused
+        element instead, and each step is sent only after :meth:`_check_focus`
+        confirms that is ``el`` (focusing it if needed). A page's focus handler
+        could otherwise move focus to an element no gate judged (another field,
+        the parent page, another frame) and the text, chord or paste would land
+        there. ``insert_text`` sends one character per step. In a chord the
+        modifiers are pressed first, then focus is checked (and put back on
+        ``el``) again before the base key, so a modifier's keydown handler cannot
+        redirect the base key; if focus cannot be put back, the modifiers are
+        released and nothing else is sent.
+
+        What this does NOT close: the check and the keys are separate driver
+        commands, so a page timer that fires in the few milliseconds between
+        them can still move focus first, and the step in flight would follow it
+        (the next step's check then refuses). The ordinary, displayed path has
+        the same window between its focus() and its keys. Closing it would need
+        input dispatched to an element rather than to "whatever is focused",
+        which the browser does not offer for keyboard input.
+
+        Focus emulation (CDP) is on only for the duration: a window without OS
+        focus (headless, or a headed Chrome behind another window) otherwise
+        defers focus events until the first key arrives, so a page's focus
+        handler would run after the check. It is switched off again afterwards,
+        also on error, so later tools and a human see normal focus behaviour.
+        """
+        modifiers = set(_SELENIUM_MODIFIERS.values())
+        drv.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": True})
+        try:
+            for seq in steps:
+                mods = [k for k in seq if k in modifiers]
+                rest = [k for k in seq if k not in modifiers]
+                cls._check_focus(drv, el)
+                if mods:
+                    chain = ActionChains(drv)
+                    for k in mods:
+                        chain = chain.key_down(k)
+                    chain.perform()
+                    try:
+                        cls._check_focus(drv, el)
+                    except ValueError:
+                        release = ActionChains(drv)
+                        for k in reversed(mods):
+                            release = release.key_up(k)
+                        release.perform()
+                        raise
+                chain = ActionChains(drv)
+                for k in rest:
+                    chain = chain.send_keys(k)
+                for k in reversed(mods):
+                    chain = chain.key_up(k)
+                chain.perform()
+        finally:
+            try:
+                drv.execute_cdp_cmd("Emulation.setFocusEmulationEnabled", {"enabled": False})
+            except Exception as e:  # noqa: BLE001 — never mask the real outcome
+                logger.info(f"could not switch focus emulation off again: {e}")
 
     def press_key_target(self, ref, key: str, *, hidden: bool = False) -> dict:
         drv = self._drv()
@@ -1241,7 +1292,7 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         # The gate only lets well-formed keys through; anything else is a bug.
         sequence = _selenium_key_sequence(key)
         if hidden and not self._displayed(el):
-            self._type_into_focused(drv, el, sequence)
+            self._send_to_hidden_editor(drv, el, [sequence])
             _wait_for_title(drv)
             return {"pressed": True, "key": key, "url_before": url_before,
                     "url": drv.current_url, "title": drv.title}

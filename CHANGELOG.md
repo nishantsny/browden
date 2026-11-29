@@ -22,6 +22,11 @@ All notable changes to browden are documented here. The format follows
   host clipboard, or submitted a form, in any field a write-text rule admits,
   without any press-key rule. This predates this release; it matters now that
   keys are rule-gated. `press_key` refuses those code points as a key too.
+- **`insert_text` refuses `\t` in any field, and `\n` / `\r` in a
+  single-line `<input>`.** The driver presses them as Tab and Enter: Tab moves
+  focus, so the rest of the text would land in the next field, and Enter
+  submits an `<input>`'s form. Newlines are still typed into a `<textarea>` or
+  an editor. Send Tab and Enter with `press_key`.
 
 ### Added
 - **Enough of the Google Docs editor to post suggested edits, inserts, comments
@@ -70,14 +75,19 @@ All notable changes to browden are documented here. The format follows
     target at the editor's caret without clearing it first. A visible
     `contenteditable` also counts as focusable for `press_key`.
   - On the hidden-editor path, keys go to the browser's focused element, so
-    browden first checks that focus is really on the admitted element (or
-    inside it) and refuses otherwise. A page whose focus handler hands focus to
-    another field gets nothing. Text is sent one character at a time, so typing
-    stops if focus moves away mid-way. On this path browden turns on CDP focus
-    emulation for the page (`document.hasFocus()` then reports true). Without
-    it, a window lacking OS focus defers focus events until the first key
-    arrives, which would let a page's handler move focus after the check. A *displayed* `contenteditable` takes the
-    ordinary path even under `hidden_editor: true`.
+    before each step browden checks three things: focus is on the admitted
+    element (or inside it), that document has focus, and every ancestor frame
+    has that frame focused. A page whose focus handler hands focus to another
+    field, or to the parent page, gets nothing. Text goes one character per
+    check. In a chord the modifiers go first and focus is checked again before
+    the base key, so a modifier's keydown handler cannot redirect it.
+    Residual: a page timer that fires between a check and its keys can still
+    move focus for that one step, the same window the ordinary path has.
+    CDP focus emulation is switched on only while those keys are sent and
+    switched off afterwards, also on error. Without it, a window lacking OS
+    focus defers focus events until the first key, after the check. A
+    *displayed* `contenteditable` takes the ordinary path even under
+    `hidden_editor: true`.
   - `allow_all` also admits hidden editors, consistent with its every-key grant.
   - `hidden_frames: [<css selector>, …]` on a `write-text` or `press-key` page
     rule lets `switch_to_frame` enter a hidden or zero-size iframe, on that

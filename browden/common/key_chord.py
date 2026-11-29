@@ -116,14 +116,14 @@ def parse_key(key: str) -> KeyChord:
     if base not in NAMED_KEYS and len(base) != 1:
         raise KeyRefused(
             f"{base!r} in {key!r} is neither a single character nor a known key name "
-            f"({', '.join(sorted(NAMED_KEYS))}) — write chords like 'Control+h', "
-            f"'Shift+End', 'Escape', 'Enter'")
+            f"— write W3C names and chords like 'Enter', 'Escape', 'ArrowLeft', "
+            f"'Backspace', 'F5', 'Control+h', 'Shift+End'")
     if webdriver_special_chars(base):
         raise KeyRefused(
             f"{key!r} uses a WebDriver special-key code point "
             f"({webdriver_special_chars(base)[0]}); name the key instead (e.g. 'Enter')")
     held = frozenset(mods)
-    if len(base) == 1 and held and base.isupper() and base.lower() != base:
+    if len(base) == 1 and held and base.isupper() and len(base.lower()) == 1:
         # What the driver sends for an uppercase letter under a modifier.
         base, held = base.lower(), held | {"Shift"}
     return KeyChord(modifiers=tuple(m for m in MODIFIERS if m in held), base=base)

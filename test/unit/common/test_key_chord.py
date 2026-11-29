@@ -38,6 +38,7 @@ def test_control_keys_are_a_subset_of_named_keys():
     ("Shift+A", "Shift+a"),
     ("Alt+Meta+Z", "Alt+Shift+Meta+z"),
     ("A", "A"),                           # a lone uppercase letter is typing: kept
+    ("Control+İ", "Control+İ"),           # lowercases to two characters: kept as written
     ("Control+v", "Control+v"),           # paste parses; whether it is sent is a rule's call
     ("Shift+a", "Shift+a"),
     ("Control++", "Control++"),           # the "+" key under Control
