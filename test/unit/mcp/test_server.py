@@ -1,3 +1,4 @@
+import asyncio
 import importlib
 import inspect
 from unittest.mock import ANY, AsyncMock, MagicMock, patch
@@ -15,10 +16,10 @@ def test_server_instructions_state_concurrency_contract():
     assert "concurrent requests" in ins  # the serialize-within-a-session contract
     assert "verbatim" in ins  # spells out the tab-id pass-back contract
     assert "list_profiles" in ins  # how the agent learns which profile to use
-    # The WebGL mode is the operator's config, so the instructions must not
-    # send the agent looking for a parameter that no longer exists.
-    assert "software_webgl=true" not in ins
-    assert "infra.software_webgl" in ins
+    # The WebGL mode is the operator's config and nothing the agent can act on,
+    # so the instructions spend no tokens on it at all — neither the old
+    # parameter nor the key that replaced it.
+    assert "webgl" not in ins
 
 
 def test_tab_entry_point_docs_state_the_concurrency_contract():
@@ -389,12 +390,104 @@ async def test_new_blank_tab_hands_the_session_a_live_software_webgl_switch(monk
 
 
 @pytest.mark.asyncio
+async def test_a_reloaded_software_webgl_reaches_a_live_session_with_no_tool_call(
+        tmp_path, monkeypatch):
+    """The push path, through the production wiring: file edit -> poller -> Chrome.
+
+    `infra.software_webgl` is only given to Chrome on its command line, so a
+    browser already running converges only by being replaced. The lifespan
+    registers the server's hook on the refresher, the poller awaits it after the
+    swap, and the session restarts within a poll interval — no tool call, no
+    waiting for the reaper.
+    """
+    import sys
+    from pathlib import Path as _Path
+    sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "web_navigator"))
+    from test_session import FakeBackend
+
+    import browden.mcp.server as server
+    from browden.configs.loader import RuntimeConfigurationRefresher
+    importlib.reload(server)
+
+    cfg = tmp_path / "allowlist.yaml"
+    cfg.write_text("infra:\n  software_webgl: false\n")
+    monkeypatch.setattr(server, "_refresher",
+                        RuntimeConfigurationRefresher.from_path(cfg, interval=0.01))
+    backend = FakeBackend()
+    monkeypatch.setattr(server, "_backend_for", lambda profile_dir: backend)
+
+    tab = await server.new_blank_tab()          # the only tool call in the test
+    session = server._store.route(tab["id"])
+    try:
+        assert backend.relaunches == []
+
+        async with server._runtime_configuration_lifespan(None):
+            cfg.write_text("infra:\n  software_webgl: true\n")   # the operator's edit
+            for _ in range(400):
+                await asyncio.sleep(0.01)
+                if backend.relaunches:
+                    break
+
+        assert backend.relaunches == [True]
+        # Nothing was in flight to be told `relaunched`, so the tab the agent
+        # holds must be forgotten rather than left pointing at a dead window.
+        assert session._registry.tracked_ids() == []
+    finally:
+        session.close()
+
+
+@pytest.mark.asyncio
+async def test_a_reload_that_changes_nothing_else_leaves_chrome_alone(tmp_path, monkeypatch):
+    """A reload is not itself a reason to restart: only a *changed* mode is."""
+    import sys
+    from pathlib import Path as _Path
+    sys.path.insert(0, str(_Path(__file__).resolve().parents[1] / "web_navigator"))
+    from test_session import FakeBackend
+
+    import browden.mcp.server as server
+    from browden.configs.loader import RuntimeConfigurationRefresher
+    importlib.reload(server)
+
+    cfg = tmp_path / "allowlist.yaml"
+    cfg.write_text("infra:\n  software_webgl: false\n")
+    monkeypatch.setattr(server, "_refresher",
+                        RuntimeConfigurationRefresher.from_path(cfg, interval=0.01))
+    backend = FakeBackend()
+    monkeypatch.setattr(server, "_backend_for", lambda profile_dir: backend)
+
+    tab = await server.new_blank_tab()
+    session = server._store.route(tab["id"])
+    try:
+        async with server._runtime_configuration_lifespan(None):
+            # A real reload (the tab cap changes) that leaves the mode as it was.
+            cfg.write_text("infra:\n  software_webgl: false\n  max_tabs_per_session: 3\n")
+            for _ in range(400):
+                await asyncio.sleep(0.01)
+                if server._refresher.runtime_configuration.max_tabs_per_session == 3:
+                    break
+            assert server._refresher.runtime_configuration.max_tabs_per_session == 3
+            await asyncio.sleep(0.05)           # the hook has had its chance
+
+        assert backend.relaunches == []
+        assert session._registry.tracked_ids() == [tab["id"].split("-", 1)[1]]
+    finally:
+        session.close()
+
+
+@pytest.mark.asyncio
 async def test_new_blank_tab_takes_no_software_webgl_parameter():
-    """The mode is the operator's config, so the tool must not accept it per call."""
+    """The mode is the operator's config, so the tool must not accept it per call.
+
+    Nor document it: the docstring is sent to the agent, which cannot act on a
+    setting it has no way to change. ``relaunched`` is the part it must act on,
+    so that one stays described.
+    """
     import browden.mcp.server as server
     importlib.reload(server)
 
     assert "software_webgl" not in inspect.signature(server.new_blank_tab).parameters
+    assert "webgl" not in (server.new_blank_tab.__doc__ or "").lower()
+    assert "relaunched" in (server.new_blank_tab.__doc__ or "")
 
     session = _fake_session(new_blank_tab={"id": "pre-h1"})
     with patch.object(server._store, "get_or_create_session", return_value=session):

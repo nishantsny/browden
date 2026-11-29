@@ -111,6 +111,6 @@ infra:
   # a host either has a usable GPU or it does not. Off by default: it hands page
   # scripts a software shader JIT, which is Chrome's own reason for gating it.
   # The flag can only be given to Chrome as it starts, so changing this key
-  # relaunches each running Chrome (at its next sweep, or its next
-  # new_blank_tab) and closes that profile's tabs with it.
+  # relaunches every running Chrome once the edit is picked up (within one
+  # ~10s reload interval) and closes that profile's tabs with it.
   software_webgl: false

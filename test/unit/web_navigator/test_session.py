@@ -46,6 +46,7 @@ class FakeBackend:
         self.running = True  # what is_running reports
         self.software_webgl = False  # the mode this browser was launched with
         self.relaunches: list[bool] = []  # modes it was asked to switch to
+        self.stops = 0  # times a running browser was actually stopped
         self.updated = False  # what restart_if_updated reports (and "does")
 
     def _check(self, handle):
@@ -71,11 +72,20 @@ class FakeBackend:
             return False            # already in that mode: nothing relaunched
         self.software_webgl = enabled
         self.relaunches.append(enabled)
-        return self.running         # a relaunch only happens if a browser was up
+        if not self.running:
+            return False            # nothing up to relaunch; the mode is remembered
+        self.stops += 1
+        return True
 
     def restart_if_updated(self):
         self.calls.append("restart_if_updated")
-        return self.updated
+        if not self.updated or not self.running:
+            return False            # nothing to do, or nothing running to stop
+        # The real backend tears the browser down here and leaves it down until
+        # the next driving call relaunches it, so nothing is attached after this.
+        self.running = False
+        self.stops += 1
+        return True
 
     def list_tabs(self):
         self.calls.append("list_tabs")
@@ -1021,6 +1031,87 @@ async def test_webgl_check_is_skipped_when_the_session_stays_busy():
 
     assert backend.relaunches == []
     assert s._registry.tracked_ids() == ["h1"]
+
+
+@pytest.mark.asyncio
+async def test_a_tick_that_both_updates_and_switches_the_mode_stops_chrome_once(monkeypatch):
+    """Both checks fire on one tick: the second finds no browser left to replace.
+
+    The update check runs first and tears Chrome down, so the mode switch hits a
+    stopped browser — it records the new mode for the next launch and reports no
+    relaunch, which is why nothing is stopped twice and the tabs are dropped
+    once. The mode must still stick, or the browser the next call launches would
+    come back under the old one.
+    """
+    _ticks(monkeypatch, 1)
+    backend = FakeBackend()
+    backend.updated = True                      # apt replaced Chrome...
+    s = _webgl_session(backend, True)           # ...and the key was turned on
+    s._registry.touch("h1")
+
+    await _run_reaper(s)
+
+    names = [c[0] if isinstance(c, tuple) else c for c in backend.calls]
+    assert names.index("restart_if_updated") < names.index("set_software_webgl")
+    assert backend.stops == 1                   # one teardown, not two
+    assert backend.running is False
+    assert backend.software_webgl is True       # remembered for the next launch
+    assert s._registry.tracked_ids() == []
+
+
+# -- push convergence on a config reload (the server's on_reload hook) --------
+
+@pytest.mark.asyncio
+async def test_converge_software_webgl_restarts_a_stale_session_with_no_tool_call():
+    # The fast path: an operator's edit reaches a browser nobody is driving.
+    backend = FakeBackend()
+    s = _webgl_session(backend, True)
+    s._registry.touch("h1")
+
+    await s.converge_software_webgl()
+
+    assert backend.relaunches == [True]
+    # No request is in flight to be told `relaunched`, so the ids must be gone
+    # from tracking: a later call on one gets the plain tab-gone answer.
+    assert s._registry.tracked_ids() == []
+
+
+@pytest.mark.asyncio
+async def test_converge_software_webgl_leaves_a_matching_session_alone():
+    backend = FakeBackend()
+    backend.software_webgl = True
+    s = _webgl_session(backend, True)
+    s._registry.touch("h1")
+
+    await s.converge_software_webgl()
+
+    assert backend.relaunches == []
+    assert s._registry.tracked_ids() == ["h1"]
+
+
+@pytest.mark.asyncio
+async def test_a_push_skips_a_busy_session_and_the_tick_converges_it_after(monkeypatch):
+    """A push that cannot get the lock must not wait, and must not be the last word.
+
+    The session is mid-request, so the push gives up and leaves the stale mode in
+    place; the comparison is against the mode Chrome was launched with, so the
+    next tick (the backstop) still finds it stale and replaces it.
+    """
+    backend = FakeBackend()
+    s = _webgl_session(backend, True)
+    s._registry.touch("h1")
+
+    await s._lock.acquire()                     # a request is holding the driver
+    await s.converge_software_webgl(timeout=0.05)   # must not raise, must not queue
+    assert backend.relaunches == []
+    assert s._registry.tracked_ids() == ["h1"]
+
+    s._lock.release()                           # the request finishes
+    _ticks(monkeypatch, 1)
+    await _run_reaper(s)
+
+    assert backend.relaunches == [True]
+    assert s._registry.tracked_ids() == []
 
 
 # -- per-session tab cap (max_tabs) -----------------------------------------

@@ -9,9 +9,12 @@ rather than about what the code intended to pass it.
 
 The mode comes from ``infra.software_webgl``, a single process-wide allowlist
 key, so a session is built here with a getter over a dict the test flips —
-exactly what a hot reload does to a live session. Both ways a running browser
-converges on an edit are covered: the next ``new_blank_tab``, and (with a live
-reaper on a fast interval) a tick in a session nobody is opening tabs in.
+exactly what a hot reload does to a live session. All three ways a running
+browser converges on an edit are covered against the real process: the push the
+config poller makes (``converge_software_webgl``), the next ``new_blank_tab``,
+and (with a live reaper on a fast interval) a tick in a session nobody is
+opening tabs in. Which of them the *server* calls when is unit-level wiring
+(test/unit/mcp/test_server.py drives a real refresher over a real file).
 
 Deliberately *not* asserted here: that the flag makes ``getContext('webgl')``
 work. It does on a GPU-less headful host (measured on the deployment box), but
@@ -153,8 +156,10 @@ async def _wait_until(predicate, message: str) -> None:
 async def test_the_default_browser_runs_without_the_flag(session, profile):
     tab = await _open(session)
 
-    assert tab["software_webgl"] is False
     assert tab["relaunched"] is False
+    # The mode is the operator's setting, so the result does not carry it; the
+    # live process is the honest witness either way.
+    assert "software_webgl" not in tab
     assert not _launched_with_flag(profile)
 
 
@@ -167,7 +172,6 @@ async def test_the_first_chrome_is_started_in_the_configured_mode(make_session, 
 
     # The key was on before anything launched, so the mode costs no relaunch at
     # all: Chrome is simply started with the flag.
-    assert tab["software_webgl"] is True
     assert tab["relaunched"] is False
     assert _launched_with_flag(profile)
 
@@ -180,7 +184,6 @@ async def test_turning_the_key_on_relaunches_chrome_with_the_flag(session, confi
     config["software_webgl"] = True          # the operator's edit, hot-reloaded
     tab = await _open(session)
 
-    assert tab["software_webgl"] is True
     assert tab["relaunched"] is True
     assert _launched_with_flag(profile)
 
@@ -239,14 +242,34 @@ async def test_turning_it_off_again_relaunches_without_the_flag(make_session, co
     config["software_webgl"] = False
     tab = await _open(session)
 
-    assert tab["software_webgl"] is False
     assert tab["relaunched"] is True
     assert not _launched_with_flag(profile)
 
 
 @pytest.mark.asyncio
+async def test_a_push_replaces_the_running_chrome(make_session, config, profile):
+    """The fast path, against a real browser: a reload's push, no tool call after it."""
+    session = make_session()
+    tab = await _open(session)
+    first = session._backend._chrome_proc
+    assert not _launched_with_flag(profile)
+
+    config["software_webgl"] = True
+    await session.converge_software_webgl()     # what the server's reload hook calls
+
+    assert first.poll() is not None            # that Chrome is really gone
+    assert session._registry.tracked_ids() == []
+    assert (await session.select_tab(tab["id"]))["error"]
+    # The replacement carries the flag, and nothing else had to happen for it.
+    fresh = await _open(session)
+    assert fresh["relaunched"] is False
+    assert _launched_with_flag(profile)
+    assert session._backend._chrome_proc is not first
+
+
+@pytest.mark.asyncio
 async def test_a_reaper_tick_converges_a_session_nobody_opens_tabs_in(make_session, config, profile):
-    """The other half: the edit lands without the session being driven at all."""
+    """The backstop: the edit lands even if the push never happened."""
     session = make_session(reaper=True)
     tab = await _open(session)
     first = session._backend._chrome_proc

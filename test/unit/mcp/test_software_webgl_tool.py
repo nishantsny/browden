@@ -10,9 +10,9 @@ their ids and cached DOM go with them).
 
 The reaper tick's half — a session nobody is opening tabs in converging on its
 own — lives next to the other reaper tests in
-test/unit/web_navigator/test_session.py. The ``new_blank_tab`` result still
-reports the mode in force and whether getting there relaunched the browser,
-which is how a caller learns its other ids just died.
+test/unit/web_navigator/test_session.py. The ``new_blank_tab`` result reports
+``relaunched``, which is how a caller learns its other ids just died, and
+deliberately not the mode: that is the operator's setting, not the caller's.
 """
 import inspect
 
@@ -53,8 +53,10 @@ async def test_the_default_is_off_and_costs_nothing():
     # strictly alone: no relaunch, so the ordinary path pays nothing.
     assert ("set_software_webgl", False) in backend.calls
     assert backend.relaunches == []
-    assert result["software_webgl"] is False
     assert result["relaunched"] is False
+    # The mode itself is not reported: it is the operator's setting, and a
+    # caller has no way to act on it.
+    assert "software_webgl" not in result
 
 
 @pytest.mark.asyncio
@@ -67,7 +69,7 @@ async def test_a_config_of_true_reaches_a_browser_that_has_not_launched_yet():
 
     # The first Chrome of a session is *started* in the configured mode, so
     # turning the key on costs a relaunch only where a browser already runs.
-    assert result["software_webgl"] is True
+    assert backend.software_webgl is True      # remembered for that launch
     assert result["relaunched"] is False
 
 
@@ -83,7 +85,7 @@ async def test_turning_the_key_on_under_a_running_browser_relaunches_it():
 
     assert ("set_software_webgl", True) in backend.calls
     assert backend.relaunches == [True]
-    assert result["software_webgl"] is True
+    assert backend.software_webgl is True
     assert result["relaunched"] is True
 
 
@@ -99,7 +101,7 @@ async def test_further_tabs_under_the_same_config_relaunch_nothing():
     assert backend.relaunches == [True]
     assert first["relaunched"] is True
     assert second["relaunched"] is False
-    assert second["software_webgl"] is True
+    assert backend.software_webgl is True
 
 
 @pytest.mark.asyncio
@@ -116,7 +118,7 @@ async def test_turning_the_key_off_again_relaunches_without_it():
     # a second time. The result says so rather than letting the caller discover
     # it through dead tab ids.
     assert backend.relaunches == [True, False]
-    assert plain["software_webgl"] is False
+    assert backend.software_webgl is False
     assert plain["relaunched"] is True
 
 

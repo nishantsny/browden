@@ -281,9 +281,11 @@ class BrowserSessionManager:
         it is read off the live allowlist here exactly as the reaper's tick
         reads it. Only a *change* costs anything, and it costs the whole browser
         — the new tab is then the only one that survives, the ids of the old
-        browser's tabs are dropped here the same way a reap drops them, and the
-        result says whether that happened. The switch runs inside the driver
-        hold, so no other request can be mid-op in the browser being replaced.
+        browser's tabs are dropped here the same way a reap drops them, and
+        ``relaunched`` in the result says that happened. The switch runs inside
+        the driver hold, so no other request can be mid-op in the browser being
+        replaced. The mode itself is not reported: it is the operator's setting,
+        and nothing a caller can act on.
 
         The cap is judged on the live tab count, inside the same driver op that
         opens the tab, so the check can't go stale between deciding and acting.
@@ -324,9 +326,8 @@ class BrowserSessionManager:
         self._cache.invalidate(tab.handle)
         self._registry.touch(tab.handle)
         result = tab.as_dict(id=self._id(tab.handle))
-        # Session facts, not tab facts: what mode the browser is in now, and
-        # whether getting there cost the caller its other tabs.
-        result["software_webgl"] = self._backend.software_webgl_enabled()
+        # A session fact, not a tab fact: whether opening this tab cost the
+        # caller its other ones. The only part of the switch a caller can act on.
         result["relaunched"] = relaunched
         return result
 
@@ -671,6 +672,28 @@ class BrowserSessionManager:
         """
         await self._stop_browser_if_locked(self._backend.restart_if_updated, timeout)
 
+    async def converge_software_webgl(self, timeout: float = DRIVER_LOCK_TIMEOUT_SECONDS) -> None:
+        """Bring this session's Chrome in line with the current ``infra.software_webgl``.
+
+        The push entry point, called by the server when a hot reload installs a
+        new configuration (``configs/loader/refresher.py``'s ``on_reload``), so
+        an operator's edit lands within a poll interval instead of waiting for
+        this session to be used again. Idempotent and safe to call on a session
+        whose mode already matches, which is the ordinary case.
+
+        It is the same check the reaper's tick runs, deliberately: the tick and
+        ``new_blank_tab`` stay as backstops for a push that found the session
+        busy or failed, and because the comparison is against the mode the
+        browser was *launched* with, a missed push is self-correcting rather than
+        a permanently stale browser.
+
+        ``timeout`` is how long it waits for the session's driver lock before
+        giving up (the lock's own default): a session mid-request keeps its stale
+        mode rather than being torn down under the call, and the caller — the
+        config poller — waits a bounded time, never for the request to finish.
+        """
+        await self._restart_if_software_webgl_changed_locked(timeout)
+
     async def _restart_if_software_webgl_changed_locked(
             self, timeout: float = DRIVER_LOCK_TIMEOUT_SECONDS) -> None:
         """Relaunch this profile's Chrome if ``infra.software_webgl`` no longer matches it.
@@ -684,9 +707,15 @@ class BrowserSessionManager:
         same way, and a session already in the new mode (``new_blank_tab``
         asserts it too) is left alone.
 
-        Ungated by any key and run on every tick: unlike the Chrome-update check
-        this is the operator's own setting, and asking for the mode already in
-        force costs nothing.
+        Three callers, one check: :meth:`converge_software_webgl` on a hot reload
+        (the fast path), the reaper's tick, and ``new_blank_tab``. Ungated by any
+        key and run on every tick: unlike the Chrome-update check this is the
+        operator's own setting, and asking for the mode already in force costs
+        nothing.
+
+        A relaunch here has no request in flight to report ``relaunched`` to, so
+        the tabs it closes are dropped from tracking and a later call on one of
+        those ids gets the plain tab-gone answer rather than a driver error.
         """
         await self._stop_browser_if_locked(
             lambda: self._backend.set_software_webgl(self._software_webgl()), timeout)
@@ -694,7 +723,7 @@ class BrowserSessionManager:
     async def _stop_browser_if_locked(self, stop: Callable[[], bool], timeout: float) -> None:
         """Run ``stop`` under the driver lock; forget this session's tabs if it stopped Chrome.
 
-        The shared body of the tick's two restart checks. ``stop`` is a
+        The shared body of every restart check. ``stop`` is a
         synchronous backend call that stops the running browser and returns True
         when it did, so it goes off the loop. The lock is taken like the sweep's,
         so the browser is never stopped in the middle of a request, and the check
