@@ -50,7 +50,7 @@ def check_action_host(access_rules: BrowdenAccessRuleSet, action: str, url: str)
     """
     parsed = urlparse(url)
     host = parsed.hostname or ""
-    if access_rules.is_denied(host, parsed.path):
+    if access_rules.is_denied(host, parsed.path, parsed.query, parsed.fragment):
         raise ValidationError(f"URL on denylist: {parsed.hostname}{parsed.path}")
     # Page-scoped: the host must have at least one rule whose page selector
     # matches this exact URL, or the action is refused here — even on a host that

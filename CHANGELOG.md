@@ -7,6 +7,18 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **A `denylist` rule with `match_on: url` now matches the page it was written
+  for.** The schema accepted the page-rule form on a deny rule, but every
+  denylist call site passed the path alone — so a rule written against
+  `path?query#fragment` was tested against the bare path and could never match.
+  It loaded without complaint and denied nothing, which is the one direction a
+  silently-inert rule must not fail in; and `match_on: url` is the only way to
+  name a page on a hash-routed SPA, where every page shares the path `/`. The
+  query and fragment are now threaded through `ReadPolicy`, `is_denied`, the
+  write actions' gate 1 and `hidden_frames` lookup. A `match_on: path` rule (the
+  default) ignores them, so no existing rule changes what it denies.
+
 ## [1.12.0] — 2026-11-29
 
 ### Changed
