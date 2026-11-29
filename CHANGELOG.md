@@ -7,6 +7,8 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.12.0] — 2026-11-29
+
 ### Changed
 - **A press-key `keys` entry that is not a key now fails the config load**,
   naming the entry. Before, `'Esc'`, `'Return'`, `'control+h'` or
@@ -946,7 +948,8 @@ Initial public release.
   service manager (systemd / launchd / Task Scheduler).
 - Apache-2.0.
 
-[Unreleased]: https://github.com/nishantsny/browden/compare/v1.11.0...HEAD
+[Unreleased]: https://github.com/nishantsny/browden/compare/v1.12.0...HEAD
+[1.12.0]: https://github.com/nishantsny/browden/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/nishantsny/browden/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/nishantsny/browden/compare/v1.9.0...v1.10.0
 [1.9.0]: https://github.com/nishantsny/browden/compare/v1.8.1...v1.9.0
