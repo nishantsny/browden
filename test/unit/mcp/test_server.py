@@ -845,3 +845,40 @@ async def test_the_server_reports_browdens_own_version(mode):
 
     assert info.name == "browden"
     assert info.version == importlib.metadata.version("browden")
+
+
+# -- profile_dir must be absolute ---------------------------------------------
+
+def _profile_test_imports():
+    """The names these tests need, imported the way this file imports them."""
+    import browden.mcp.server as server
+    from browden.common.profile import canonical_profile_dir
+    from browden.mcp.validator import ValidationError
+    importlib.reload(server)
+    return server, canonical_profile_dir, ValidationError
+
+
+@pytest.mark.parametrize("relative", ["google-session", "./p", "../p", "a/b"])
+def test_resolve_profile_dir_refuses_a_relative_path(relative):
+    # canonical_profile_dir anchors a relative path to the server's working
+    # directory, so the same profile_dir names a different profile depending on
+    # how the server was launched — and the shipped systemd unit sets
+    # WorkingDirectory to the repo checkout, so a bare name writes a whole Chrome
+    # profile into it. The config already refuses a relative `profiles:` key for
+    # this reason; the tool surface must too.
+    server, _, ValidationError = _profile_test_imports()
+    with pytest.raises(ValidationError, match="must be an absolute path"):
+        server._resolve_profile_dir(relative)
+
+
+def test_resolve_profile_dir_accepts_an_absolute_path(tmp_path):
+    # The documented "let the agent pass a fresh profile_dir" path is unchanged
+    # as long as the path is absolute.
+    server, canonical_profile_dir, _ = _profile_test_imports()
+    fresh = str(tmp_path / "fresh")
+    assert server._resolve_profile_dir(fresh) == canonical_profile_dir(fresh)
+
+
+def test_resolve_profile_dir_defaults_when_nothing_is_named():
+    server, _, _ = _profile_test_imports()
+    assert server._resolve_profile_dir(None) == server._default_profile_dir()
