@@ -20,7 +20,10 @@ All notable changes to browden are documented here. The format follows
   the agent could not read the page back — but the request, and the page's own
   JS, had already run in the profile holding the real logins. The `click` gate
   reached the same mis-parse through a page-supplied `<a href>`, and nothing
-  bounces a tab after a click. `%5c`, the encoded spelling, is refused with it.
+  bounces a tab after a click. Only a *literal* backslash is refused: `%5c` is a
+  different case in each position it can appear and needs nothing here (in the
+  userinfo both parsers agree on the host; inside the host a conforming parser
+  refuses the URL outright and no rule names that spelling anyway).
 - **The `click` anchor gate runs its target through `validate_url`** rather than
   its own `read_policy.is_allowed` call, so where an anchor would navigate now
   clears every check `navigate` applies to the same URL — the authority check

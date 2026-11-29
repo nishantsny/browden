@@ -41,10 +41,19 @@ _ALWAYS_ALLOWED = frozenset({
 # So a URL whose authority carries one is refused outright rather than
 # reinterpreted: there is no legitimate backslash in an authority, and guessing
 # which side of the disagreement the operator meant is not the gate's business.
-# ``%5c`` is the encoded spelling of the same character and is refused with it —
-# Chrome treats a decoded backslash in a host as a forbidden host code point, so
-# nothing is lost.
-_AUTHORITY_BACKSLASH = re.compile(r"\\|%5c", re.IGNORECASE)
+#
+# Deliberately NOT ``%5c``, which is a different situation in each position it
+# can appear in, and needs nothing here (both measured):
+#
+# * in the userinfo (``evil.example%5c@allowed.example``) the two parsers AGREE
+#   on ``allowed.example``, and that is the host Chrome fetches — there is no
+#   disagreement to refuse, and refusing would reject a URL the allowlist can
+#   judge perfectly well.
+# * inside the host (``ev%5cil.example``) a conforming parser refuses the URL
+#   outright: the decoded backslash is a forbidden host code point, so Chrome
+#   never loads it. urllib yields the undecoded spelling, which names no host
+#   any rule can match, so the allowlist denies it anyway.
+_AUTHORITY_BACKSLASH = re.compile(r"\\")
 
 
 def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
@@ -64,8 +73,8 @@ def validate_url(url: str, gate: "HostRuleMatcher | ReadPolicy") -> str:
     re-open non-https everywhere. Gates without that notion (a write-action
     :class:`HostRuleMatcher`) keep their prior scheme-agnostic behavior.
 
-    **Authority check.** A URL whose authority carries a backslash (or its
-    encoded ``%5c``) is refused before anything else is read from it: the browser ends the authority
+    **Authority check.** A URL whose authority carries a literal backslash is
+    refused before anything else is read from it: the browser ends the authority
     there and urllib does not, so the two disagree about which host this URL
     names (see ``_AUTHORITY_BACKSLASH``).
 

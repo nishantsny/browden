@@ -282,12 +282,33 @@ def test_allow_all_may_enter_any_hidden_frame():
     "https://evil.example\\@amazon.com/",
     "https://evil.example\\@amazon.com/dp/B09B8V1LZ3",
     "https://evil.example\\@www.amazon.com/",
-    "https://evil.example%5c@amazon.com/",
-    "https://evil.example%5C@amazon.com/",
 ])
 def test_backslash_authority_refused(amazon_only, url):
     with pytest.raises(ValidationError, match="backslash"):
         validate_url(url, amazon_only)
+
+
+@pytest.mark.parametrize("url", [
+    "https://evil.example%5c@amazon.com/",
+    "https://evil.example%5C@amazon.com/",
+])
+def test_percent_encoded_backslash_in_userinfo_is_judged_not_refused(amazon_only, url):
+    # NOT the same situation as a literal backslash: here both parsers agree the
+    # host is amazon.com, and that is the host Chrome fetches (measured — the
+    # request arrived at the host after the '@'). There is no disagreement to
+    # refuse, so the URL is judged on its real host like any other.
+    assert validate_url(url, amazon_only) == url
+
+
+def test_percent_encoded_backslash_inside_the_host_is_denied():
+    # The other position: a conforming parser refuses this URL outright (the
+    # decoded backslash is a forbidden host code point), so Chrome never loads
+    # it. urllib hands us the undecoded spelling, which names no host any rule
+    # can match — so the allowlist denies it, which is the right answer for a
+    # URL the browser would not fetch either.
+    gate = HostRuleMatcher.create_allowlist({"amazon.com": [".*"]})
+    with pytest.raises(ValidationError, match="not on allowlist"):
+        validate_url("https://amaz%5con.com/x", gate)
 
 
 def test_backslash_authority_refused_under_open_web(wildcard):
