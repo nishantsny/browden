@@ -339,7 +339,7 @@ def _chrome_args(profile_dir: Path, port: int, software_webgl: bool = False) -> 
         "--no-default-browser-check",
     ]
     if software_webgl:
-        # Opt-in per session (new_blank_tab's software_webgl=true), off by default.
+        # Opt-in process-wide (infra.software_webgl in the allowlist), off by default.
         #
         # On a GPU-less host — VMs and containers, this Hyper-V box among them:
         # hyperv_drm exposes no DRM render node, so ANGLE/EGL cannot initialise
@@ -525,8 +525,14 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         # _chrome_args). A launch-time choice, so this is both the mode the
         # running browser was started with and the mode the next launch will
         # use; set_software_webgl changes it. Survives _teardown deliberately:
-        # a session that asked for software WebGL keeps it when a dead browser
-        # is healed by relaunch.
+        # a session already switched to software WebGL keeps it when a dead
+        # browser is healed by relaunch.
+        #
+        # Starts off, whatever infra.software_webgl says: this is the record of
+        # what the browser was launched with, and nothing has been launched yet.
+        # The session layer asserts the configured mode before the first launch
+        # (new_blank_tab) and on every reaper tick, so a config of true reaches
+        # the first Chrome as the mode it is started in, with nothing to relaunch.
         self._software_webgl = False
         # The session's one incognito browser context, created on first use and
         # disposed when its last tab closes — which is where Chrome itself ends
@@ -569,10 +575,11 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         dies with it — the caller owns telling anyone who holds those ids.
 
         Asking for the mode the browser already has does nothing at all, which
-        is what makes it safe for a caller to pass the mode it wants on every
-        tab it opens: only the first one, or a real change of mind, costs a
-        relaunch. With no browser running there is nothing to relaunch either —
-        the mode is simply remembered for the next launch.
+        is what makes it safe for the session layer to assert the configured
+        mode on every tab it opens and on every reaper tick: only a real change
+        of the operator's setting costs a relaunch. With no browser running there
+        is nothing to relaunch either — the mode is simply remembered for the
+        next launch.
         """
         if enabled == self._software_webgl:
             return False

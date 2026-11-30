@@ -128,6 +128,88 @@ def test_run_poller_reloads_then_cancels_cleanly(config):
     asyncio.run(_drive())
 
 
+def test_a_reload_awaits_the_registered_hooks(config):
+    """A hook runs after the swap, and sees the configuration the swap installed.
+
+    This is what lets a setting that is only applied when Chrome *starts* be
+    acted on at all: by the time the hook runs, the new config is the live one.
+    """
+    r = RuntimeConfigurationRefresher.from_path(config, interval=0.01)
+    seen: list[bool] = []
+
+    async def hook() -> None:
+        seen.append(r.runtime_configuration.software_webgl)
+
+    r.on_reload(hook)
+
+    async def _drive() -> None:
+        async with r.run():
+            config.write_text("infra:\n  software_webgl: true\n")
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if seen:
+                    break
+        assert seen == [True]
+
+    asyncio.run(_drive())
+
+
+def test_no_reload_runs_no_hook(config):
+    """An untouched file is not an event: hooks fire on a *change*, not on a tick."""
+    r = RuntimeConfigurationRefresher.from_path(config, interval=0.01)
+    calls: list[int] = []
+
+    async def hook() -> None:
+        calls.append(1)
+
+    r.on_reload(hook)
+
+    async def _drive() -> None:
+        async with r.run():
+            for _ in range(20):          # ample ticks, no edit
+                await asyncio.sleep(0.01)
+        assert calls == []
+
+    asyncio.run(_drive())
+
+
+def test_a_failing_hook_keeps_the_new_config_and_the_poller(config):
+    """The swap is the priority; acting on it is a consequence that may fail.
+
+    A hook that raises must not undo the reload (the gate is already running
+    under the new rules) and must not kill the poller, or one bad restart would
+    freeze every later edit out of the process.
+    """
+    r = RuntimeConfigurationRefresher.from_path(config, interval=0.01)
+    calls: list[int] = []
+
+    async def hook() -> None:
+        calls.append(1)
+        raise RuntimeError("could not restart the browser")
+
+    r.on_reload(hook)
+
+    async def _drive() -> None:
+        async with r.run():
+            config.write_text("infra:\n  software_webgl: true\n")
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if calls:
+                    break
+            assert r.runtime_configuration.software_webgl is True   # swapped anyway
+
+            # ...and the poller is still alive, so the next edit still lands.
+            config.write_text("infra:\n  software_webgl: false\n  max_tabs_per_session: 3\n")
+            for _ in range(200):
+                await asyncio.sleep(0.01)
+                if r.runtime_configuration.max_tabs_per_session == 3:
+                    break
+            assert r.runtime_configuration.max_tabs_per_session == 3
+            assert len(calls) == 2
+
+    asyncio.run(_drive())
+
+
 def test_static_run_is_a_harmless_noop(config):
     r = RuntimeConfigurationRefresher.static(RuntimeConfigurationRefresher.from_path(config).runtime_configuration)
 

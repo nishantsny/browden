@@ -46,8 +46,37 @@ DEFAULT_PORT = 8000
 RUNTIME_PROFILE_DESCRIPTION = "none, created at runtime"
 
 _INSTRUCTIONS = (
-    "browden drives a real Chrome session. Within a single profile-dir there is ONE browser session. You can open multiple tabs within that one session, and you may fire concurrent requests at them: selenium (the underlying automation library) is not thread-safe, so a session serves its requests one at a time behind a lock, each re-selecting its own tab when its turn comes. A request that waits more than 10s for its turn comes back with a 'browser session busy' error; retry it. A new profile-dir can be chosen while creating a new tab. If you choose a previously used profile-dir, then the previous session will be reused. Creating a new tab will return a tab-id which is unique across all sessions, pass it back verbatim on other tools. A tab must be selected before any operation acts on it: passing a tool the tab's id selects that tab, and only one tab per session can be selected at a time. Before opening a tab, call list_profiles to see which profiles the operator has configured and what each one is for (which logins it holds, what it may do), and pass the profile_dir of the one that fits the task to new_blank_tab. Pass incognito=true to new_blank_tab for a tab that starts signed out, with its own cookie jar that is discarded when the tab closes; it stays in the same profile, so the same allowlist rules apply. If a site needs WebGL and this host has no GPU, pass software_webgl=true to new_blank_tab, which relaunches that profile's Chrome with software WebGL and therefore closes its other tabs; it defaults to false, so pass it on every tab of that session or the next plain new_blank_tab relaunches the browser without it."
+    "browden drives a real Chrome session. Within a single profile-dir there is ONE browser session. You can open multiple tabs within that one session, and you may fire concurrent requests at them: selenium (the underlying automation library) is not thread-safe, so a session serves its requests one at a time behind a lock, each re-selecting its own tab when its turn comes. A request that waits more than 10s for its turn comes back with a 'browser session busy' error; retry it. A new profile-dir can be chosen while creating a new tab. If you choose a previously used profile-dir, then the previous session will be reused. Creating a new tab will return a tab-id which is unique across all sessions, pass it back verbatim on other tools. A tab must be selected before any operation acts on it: passing a tool the tab's id selects that tab, and only one tab per session can be selected at a time. Before opening a tab, call list_profiles to see which profiles the operator has configured and what each one is for (which logins it holds, what it may do), and pass the profile_dir of the one that fits the task to new_blank_tab. Pass incognito=true to new_blank_tab for a tab that starts signed out, with its own cookie jar that is discarded when the tab closes; it stays in the same profile, so the same allowlist rules apply."
 )
+
+
+async def _converge_sessions_to_reloaded_config() -> None:
+    """Apply a just-reloaded ``infra.software_webgl`` to every live session's Chrome.
+
+    Registered as the refresher's ``on_reload`` hook (see
+    ``_runtime_configuration_lifespan``). Most of a reloaded config needs no
+    push — the next request reads it — but the WebGL mode is only given to Chrome
+    on its command line, so the browsers already running were launched under the
+    old config and converge only by being replaced.
+
+    This is the whole reason the hook exists, and the reason it lives *here*: the
+    config layer stays ignorant of sessions and browsers, and the server, which
+    owns both, is what turns "the configuration changed" into "that profile's
+    Chrome restarts". Sessions converge concurrently (each has its own driver
+    lock, so a busy one cannot hold up the others, and the poller waits one lock
+    timeout rather than one per session), and each is best-effort: a session that
+    is busy or fails keeps its stale mode for the backstops — its next reaper
+    tick or its next ``new_blank_tab`` — to pick up.
+    """
+    sessions = _store.sessions()
+    if not sessions:
+        return
+    results = await asyncio.gather(*(s.converge_software_webgl() for s in sessions),
+                                   return_exceptions=True)
+    for session, result in zip(sessions, results):
+        if isinstance(result, BaseException):
+            logger.warning(f"Could not apply the reloaded config to the session "
+                           f"(profile={session.profile_dir}): {result}")
 
 
 @contextlib.asynccontextmanager
@@ -57,7 +86,12 @@ async def _runtime_configuration_lifespan(_server: MCPServer) -> AsyncIterator[N
     Delegates to the refresher (see ``configs/loader/refresher.py``): the poller
     lives on the *same* event loop as the tools, started on boot and cancelled
     cleanly on shutdown.
+
+    The hook that acts on a reload is registered here rather than at import, so
+    it is bound to whichever refresher ``main`` resolved and so an import never
+    installs a callback into a process that is not serving.
     """
+    _refresher.on_reload(_converge_sessions_to_reloaded_config)
     async with _refresher.run():
         yield
 
@@ -301,8 +335,7 @@ async def list_profiles() -> list[dict]:
 
 
 @_mcp_tool
-async def new_blank_tab(profile_dir: str | None = None, incognito: bool = False,
-                        software_webgl: bool = False) -> dict:
+async def new_blank_tab(profile_dir: str | None = None, incognito: bool = False) -> dict:
     """Open a new blank tab and return it (navigate it afterwards).
 
     Only one tab can be driven at a time within a profile: concurrent requests
@@ -334,40 +367,26 @@ async def new_blank_tab(profile_dir: str | None = None, incognito: bool = False,
         cookies. Use it to see a site as a logged-out visitor, or to log into a
         second account without disturbing the profile's own session.
 
-    software_webgl (optional, default: false)
-        Whether this profile's Chrome offers WebGL rendered in software. Pass
-        true when a site needs WebGL and this host has no GPU — a browser that
-        reports no WebGL at all is read as a bot by some sites, which then
-        refuse to serve their data.
-
-        Every call states the mode it wants, and leaving it out means false, so
-        a later plain new_blank_tab on the same profile asks for software WebGL
-        to be *off* again. Pass true on every tab of a session that needs it.
-
-        Changing the mode **relaunches this profile's Chrome**, because the
-        setting can only be chosen as the browser starts. Every other tab of
-        that profile closes with it and its id stops working. Asking for the
-        mode already in force costs nothing and closes nothing.
-
-        The result reports the mode in force as software_webgl (true or false)
-        and says whether this call relaunched the browser as relaunched.
+    The result's relaunched is true when this profile's Chrome was restarted to
+    open this tab, which closed its other tabs: re-open those ids instead of
+    retrying them.
     """
     logger.info(f"Tool called: new_blank_tab (profile_dir={profile_dir!r}, "
-                f"incognito={incognito}, software_webgl={software_webgl})")
+                f"incognito={incognito})")
     try:
         session = _store.get_or_create_session(
             _backend_for(profile_dir),
             max_sessions=_refresher.runtime_configuration.max_browser_sessions,
             # Getters, not values: the session's reaper re-reads them every tick,
-            # so an infra.reap_interval_seconds or auto_restart_on_chrome_update
-            # edit lands without a restart.
+            # so an infra.reap_interval_seconds, auto_restart_on_chrome_update or
+            # software_webgl edit lands without a restart.
             reap_interval_seconds=lambda: _refresher.runtime_configuration.reap_interval_seconds,
             auto_restart_on_chrome_update=(
-                lambda: _refresher.runtime_configuration.auto_restart_on_chrome_update))
-        result = await session.new_blank_tab(max_tabs=_refresher.runtime_configuration.max_tabs_per_session,
-                                             incognito=incognito,
-                                             software_webgl=software_webgl,
-                                             )  # wire dict with composite id
+                lambda: _refresher.runtime_configuration.auto_restart_on_chrome_update),
+            software_webgl=lambda: _refresher.runtime_configuration.software_webgl)
+        result = await session.new_blank_tab(
+            max_tabs=_refresher.runtime_configuration.max_tabs_per_session,
+            incognito=incognito)  # wire dict with composite id
     except RuntimeError as e:
         return {"error": str(e)}
     logger.info("Tool finished: new_blank_tab")

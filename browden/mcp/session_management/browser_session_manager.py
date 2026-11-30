@@ -47,6 +47,7 @@ from ...dom import query, serialize
 from ..validator.runtime_configuration import (
     DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE,
     DEFAULT_REAP_INTERVAL_SECONDS,
+    DEFAULT_SOFTWARE_WEBGL,
 )
 from ..validator.errors import SessionBusyError, ValidationError, tab_gone_envelope
 from ..validator.read_gates import FrameGate, ReadGate
@@ -75,18 +76,20 @@ class BrowserSessionManager:
     def __init__(self, backend, *, namespace: str, clock=time.monotonic, start_reaper: bool = True,
                  reap_interval_seconds: Callable[[], float] = lambda: DEFAULT_REAP_INTERVAL_SECONDS,
                  auto_restart_on_chrome_update: Callable[[], bool] = (
-                     lambda: DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE)):
+                     lambda: DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE),
+                 software_webgl: Callable[[], bool] = lambda: DEFAULT_SOFTWARE_WEBGL):
         # reap_interval_seconds is a getter, not a number: the reaper reads it
         # once per tick, so an ``infra.reap_interval_seconds`` edit takes effect
         # on the next wake-up like every other live-reloaded setting, without
-        # restarting the server or the session. auto_restart_on_chrome_update is
-        # a getter for the same reason.
+        # restarting the server or the session. auto_restart_on_chrome_update and
+        # software_webgl are getters for the same reason.
         self._backend = backend
         self._namespace = namespace
         self._cache = SoupCache(clock=clock)
         self._registry = TabRegistry(clock=clock)
         self._reap_interval_seconds = reap_interval_seconds
         self._auto_restart_on_chrome_update = auto_restart_on_chrome_update
+        self._software_webgl = software_webgl
         # Serializes every driver touch in this session (tools AND cleanup).
         self._lock = asyncio.Lock()
         self._reaper_task: asyncio.Task | None = None
@@ -263,8 +266,7 @@ class BrowserSessionManager:
             result.append(t.as_dict(id=self._id(t.handle)))
         return result
 
-    async def new_blank_tab(self, max_tabs: int, incognito: bool = False,
-                            software_webgl: bool = False) -> dict:
+    async def new_blank_tab(self, max_tabs: int, incognito: bool = False) -> dict:
         """Open a blank tab, reclaiming idle ones first if the session is full.
 
         ``incognito`` opens it in this session's incognito browser context (see
@@ -272,16 +274,18 @@ class BrowserSessionManager:
         cap and is reaped the same way, because it is an ordinary tab of this
         session in every respect but its storage.
 
-        ``software_webgl`` is the WebGL mode this call asks the session for (see
-        ``WebNavigatorBackend.set_software_webgl``), applied before the tab is
-        opened. It is a mode, not an event: every call states one, and the
-        default is off, so a caller that wants software WebGL must say so on
-        every tab it opens. Only a *change* costs anything, and it costs the
-        whole browser — the new tab is then the only one that survives, the ids
-        of the old browser's tabs are dropped here the same way a reap drops
-        them, and the result says whether that happened. The switch runs inside
+        The WebGL mode (``infra.software_webgl``, see
+        ``WebNavigatorBackend.set_software_webgl``) is asserted before the tab is
+        opened, so the tab is born in the browser the operator's config asks
+        for, not in one left over from an older config. No caller chooses it:
+        it is read off the live allowlist here exactly as the reaper's tick
+        reads it. Only a *change* costs anything, and it costs the whole browser
+        — the new tab is then the only one that survives, the ids of the old
+        browser's tabs are dropped here the same way a reap drops them, and
+        ``relaunched`` in the result says that happened. The switch runs inside
         the driver hold, so no other request can be mid-op in the browser being
-        replaced.
+        replaced. The mode itself is not reported: it is the operator's setting,
+        and nothing a caller can act on.
 
         The cap is judged on the live tab count, inside the same driver op that
         opens the tab, so the check can't go stale between deciding and acting.
@@ -301,8 +305,9 @@ class BrowserSessionManager:
             # Before the cap check: on a relaunch the browser comes back with
             # one tab, so the count to judge is the new browser's, not the one
             # we just replaced. A no-op when the mode is already in force, which
-            # is the ordinary case.
-            relaunched = self._backend.set_software_webgl(software_webgl) or relaunched
+            # is the ordinary case — the config only rarely changes under a
+            # running browser, and a fresh one has nothing to relaunch.
+            relaunched = self._backend.set_software_webgl(self._software_webgl()) or relaunched
             if len(self._backend.list_handles()) >= max_tabs:
                 raise _AtTabCap
             return self._backend.new_blank_tab(incognito=incognito)
@@ -321,9 +326,8 @@ class BrowserSessionManager:
         self._cache.invalidate(tab.handle)
         self._registry.touch(tab.handle)
         result = tab.as_dict(id=self._id(tab.handle))
-        # Session facts, not tab facts: what mode the browser is in now, and
-        # whether getting there cost the caller its other tabs.
-        result["software_webgl"] = self._backend.software_webgl_enabled()
+        # A session fact, not a tab fact: whether opening this tab cost the
+        # caller its other ones. The only part of the switch a caller can act on.
         result["relaunched"] = relaunched
         return result
 
@@ -634,9 +638,15 @@ class BrowserSessionManager:
 
         After the sweep, while ``infra.auto_restart_on_chrome_update`` is on, the
         tick also restarts a Chrome whose installed version has changed (see
-        :meth:`_restart_if_chrome_updated_locked`). Only here: the at-the-cap
-        reclaim in ``new_blank_tab`` sweeps too, but restarting there would kill
-        the browser the caller is asking for a tab in.
+        :meth:`_restart_if_chrome_updated_locked`), and — always, because the
+        operator asked for the mode by name — one whose WebGL mode no longer
+        matches ``infra.software_webgl`` (see
+        :meth:`_restart_if_software_webgl_changed_locked`). Only here: the
+        at-the-cap reclaim in ``new_blank_tab`` sweeps too, but restarting there
+        would kill the browser the caller is asking for a tab in.
+
+        Each check is swallowed separately, so one failing never costs the other
+        its tick.
         """
         while True:
             await asyncio.sleep(self._reap_interval_seconds())
@@ -649,20 +659,82 @@ class BrowserSessionManager:
                     await self._restart_if_chrome_updated_locked()
                 except Exception:
                     pass
+            try:
+                await self._restart_if_software_webgl_changed_locked()
+            except Exception:
+                pass
 
     async def _restart_if_chrome_updated_locked(self, timeout: float = DRIVER_LOCK_TIMEOUT_SECONDS) -> None:
         """Stop this profile's Chrome if a newer one is installed, and forget its tabs.
 
-        Takes the driver lock like the sweep, so the browser is never stopped in
-        the middle of a request, and is skipped the same best-effort way when the
-        session stays busy. The version check runs a subprocess, so it goes off
-        the loop. A stopped browser's handles name windows in a process that has
-        exited, so every tracked tab is dropped; the next driving call launches
-        the new version.
+        The version check runs a subprocess, so it goes off the loop like every
+        other driver touch; the next driving call launches the new version.
+        """
+        await self._stop_browser_if_locked(self._backend.restart_if_updated, timeout)
+
+    async def converge_software_webgl(self, timeout: float = DRIVER_LOCK_TIMEOUT_SECONDS) -> None:
+        """Bring this session's Chrome in line with the current ``infra.software_webgl``.
+
+        The push entry point, called by the server when a hot reload installs a
+        new configuration (``configs/loader/refresher.py``'s ``on_reload``), so
+        an operator's edit lands within a poll interval instead of waiting for
+        this session to be used again. Idempotent and safe to call on a session
+        whose mode already matches, which is the ordinary case.
+
+        It is the same check the reaper's tick runs, deliberately: the tick and
+        ``new_blank_tab`` stay as backstops for a push that found the session
+        busy or failed, and because the comparison is against the mode the
+        browser was *launched* with, a missed push is self-correcting rather than
+        a permanently stale browser.
+
+        ``timeout`` is how long it waits for the session's driver lock before
+        giving up (the lock's own default): a session mid-request keeps its stale
+        mode rather than being torn down under the call, and the caller — the
+        config poller — waits a bounded time, never for the request to finish.
+        """
+        await self._restart_if_software_webgl_changed_locked(timeout)
+
+    async def _restart_if_software_webgl_changed_locked(
+            self, timeout: float = DRIVER_LOCK_TIMEOUT_SECONDS) -> None:
+        """Relaunch this profile's Chrome if ``infra.software_webgl`` no longer matches it.
+
+        The mode can only be chosen on Chrome's command line, so a config edit
+        reaches a *running* browser only by replacing it. The comparison is
+        against the mode this browser was actually launched with — the backend
+        remembers it (``software_webgl_enabled``) — not against the previous
+        config value, so a server restart, a session launched under an older
+        config, and a config edited while nothing was running all converge the
+        same way, and a session already in the new mode (``new_blank_tab``
+        asserts it too) is left alone.
+
+        Three callers, one check: :meth:`converge_software_webgl` on a hot reload
+        (the fast path), the reaper's tick, and ``new_blank_tab``. Ungated by any
+        key and run on every tick: unlike the Chrome-update check this is the
+        operator's own setting, and asking for the mode already in force costs
+        nothing.
+
+        A relaunch here has no request in flight to report ``relaunched`` to, so
+        the tabs it closes are dropped from tracking and a later call on one of
+        those ids gets the plain tab-gone answer rather than a driver error.
+        """
+        await self._stop_browser_if_locked(
+            lambda: self._backend.set_software_webgl(self._software_webgl()), timeout)
+
+    async def _stop_browser_if_locked(self, stop: Callable[[], bool], timeout: float) -> None:
+        """Run ``stop`` under the driver lock; forget this session's tabs if it stopped Chrome.
+
+        The shared body of every restart check. ``stop`` is a
+        synchronous backend call that stops the running browser and returns True
+        when it did, so it goes off the loop. The lock is taken like the sweep's,
+        so the browser is never stopped in the middle of a request, and the check
+        is skipped the same best-effort way when the session stays busy (the next
+        tick retries). A stopped browser's handles name windows in a process that
+        has exited, so every tracked tab is dropped; the next driving call
+        launches a fresh Chrome.
         """
         with contextlib.suppress(SessionBusyError):
             async with self._driver_lock(timeout):
-                restarted = await asyncio.to_thread(self._backend.restart_if_updated)
-            if restarted:
+                stopped = await asyncio.to_thread(stop)
+            if stopped:
                 for handle in self._registry.tracked_ids():
                     self._drop(handle)

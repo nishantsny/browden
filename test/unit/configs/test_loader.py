@@ -370,6 +370,9 @@ def test_load_page_scoped_rules(tmp_path):
     ("infra:\n  reap_interval_secs: 60\n", "unknown infra key"),
     ("infra:\n  auto_restart_on_chrome_update: 1\n", "must be a boolean"),
     ("infra:\n  auto_restart_on_chrome_update: \"no\"\n", "must be a boolean"),
+    ("infra:\n  software_webgl: 1\n", "must be a boolean"),
+    ("infra:\n  software_webgl: \"yes\"\n", "must be a boolean"),
+    ("infra:\n  software_wegbl: true\n", "unknown infra key"),
 ])
 def test_schema_violations_raise_config_error(tmp_path, content, match):
     f = tmp_path / "allowlist.yaml"

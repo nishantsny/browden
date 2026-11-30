@@ -24,6 +24,13 @@ DEFAULT_REAP_INTERVAL_SECONDS = 7200
 # changed under it. On by default: a browser left running after an upgrade keeps
 # the old version's security holes for as long as it runs.
 DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE = True
+# Whether Chrome rasterises WebGL in software (``--enable-unsafe-swiftshader``,
+# see selenium_chrome/backend.py). Off by default: it hands page scripts a
+# software shader JIT, which is Chrome's own reason for gating it, so it is worth
+# paying only on a GPU-less host whose sites actually demand WebGL. One switch
+# for the whole process, not a per-profile key: a host either has a usable GPU or
+# it does not, which is a fact about the machine rather than about one profile.
+DEFAULT_SOFTWARE_WEBGL = False
 
 
 class BrowdenRuntimeConfiguration:
@@ -33,8 +40,9 @@ class BrowdenRuntimeConfiguration:
     so they are held apart here:
 
     * ``infra`` — ``max_browser_sessions`` / ``max_tabs_per_session`` /
-      ``reap_interval_seconds`` / ``auto_restart_on_chrome_update``. Process-wide
-      resource caps and housekeeping, read by the session layer; they gate no access decision and belong to no single request.
+      ``reap_interval_seconds`` / ``auto_restart_on_chrome_update`` /
+      ``software_webgl``. Process-wide resource caps, housekeeping and browser
+      launch settings, read by the session layer; they gate no access decision and belong to no single request.
     * everything else — ``denylist``, ``read``, and the write actions: the rules
       that decide whether a given request may act. They are parsed into a
       :class:`BrowdenAccessRuleSet` (which documents the grammar), reachable as
@@ -79,6 +87,7 @@ class BrowdenRuntimeConfiguration:
         self.max_tabs_per_session = DEFAULT_MAX_TABS_PER_SESSION
         self.reap_interval_seconds = DEFAULT_REAP_INTERVAL_SECONDS
         self.auto_restart_on_chrome_update = DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE
+        self.software_webgl = DEFAULT_SOFTWARE_WEBGL
         infra = sections.get("infra")
         if isinstance(infra, dict):
             self.max_browser_sessions = int(
@@ -89,6 +98,8 @@ class BrowdenRuntimeConfiguration:
                 infra.get("reap_interval_seconds", DEFAULT_REAP_INTERVAL_SECONDS))
             self.auto_restart_on_chrome_update = bool(
                 infra.get("auto_restart_on_chrome_update", DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE))
+            self.software_webgl = bool(
+                infra.get("software_webgl", DEFAULT_SOFTWARE_WEBGL))
         self._access_rules = BrowdenAccessRuleSet(sections, tranco_path)
         # Each profile's rules sit on top of the global set (base=), keyed by the
         # canonical profile path the session layer keys its Chrome sessions by.

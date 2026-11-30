@@ -8,6 +8,11 @@ process boundary (Popen, the DevTools probe, the driver), so these tests pin the
 for the mode already in force launches nothing, and that a relaunch drops the
 state that belonged to the dead browser.
 
+Who asks for a mode is not the backend's business: ``infra.software_webgl`` is
+read by the session layer, which asserts it here (see
+test/unit/mcp/test_software_webgl_tool.py and the reaper tests in
+test/unit/web_navigator/test_session.py). The backend only ever gets a boolean.
+
 What they deliberately do not pin is whether the flag makes WebGL work: that is
 Chrome's behaviour on a given host, measured headful on the deployment box, and
 unobservable in a headless CI run where Chrome rasterises WebGL in software
@@ -111,7 +116,8 @@ def be(tmp_path, chrome, driver):
 
 
 def test_a_new_backend_starts_without_software_webgl(be):
-    # The default is off: the flag is opt-in per session now.
+    # The default is off, and it is the record of what was launched: a backend
+    # that has launched nothing has launched nothing with the flag.
     assert be.software_webgl_enabled() is False
 
 
@@ -187,8 +193,8 @@ def test_the_mode_survives_healing_a_dead_browser(be, chrome, driver):
 
     be.new_blank_tab()
 
-    # A session that asked for software WebGL keeps it: the heal must not
-    # silently drop the caller's choice.
+    # A session switched to software WebGL keeps it: the heal must not silently
+    # drop the mode the operator configured.
     assert chrome.count == 2
     assert "--enable-unsafe-swiftshader" in chrome.argv()
     assert be.software_webgl_enabled() is True

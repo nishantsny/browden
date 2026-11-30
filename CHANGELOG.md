@@ -103,6 +103,61 @@ All notable changes to browden are documented here. The format follows
   nothing and no longer falls back to a control it happens to wrap.
 
 ### Changed
+- **BREAKING: `software_webgl` is no longer a `new_blank_tab` parameter.** It is
+  now the single global config key `infra.software_webgl` (a boolean, default
+  `false`), hot-reloaded like the rest of the `infra` section. A call that still
+  passes `software_webgl` is an error, and no caller can choose the mode per tab
+  or per call any more.
+
+  The parameter was a footgun, because each call re-asserted the mode for the
+  whole Chrome process: leaving it out on a *later* tab of a session that needed
+  it asked for software WebGL to be off again, which relaunched that profile's
+  Chrome and closed every tab in it. The thing being chosen was never per-tab
+  either — whether this host has a usable GPU is a fact about the machine — so it
+  belongs where the other process-wide knobs live, next to
+  `auto_restart_on_chrome_update`.
+
+  The server remembers the mode it launched each profile's Chrome with, and an
+  edit is **pushed** onto the browsers already running: the config poller that
+  hot-reloads the allowlist (~10s) now runs a hook after each successful swap,
+  and that hook replaces every live session's Chrome whose launched mode no
+  longer matches the key. So turning the key on takes about a reload interval,
+  not a tool call and not a reaper interval. The hook is registered by the MCP
+  server, which owns both the refresher and the session store; the config layer
+  still knows nothing about sessions or browsers.
+
+  Two backstops stay in place for a push that found a session mid-request (it
+  waits one driver-lock timeout, then leaves the stale mode alone rather than
+  tearing down a browser under a call) or failed outright: `new_blank_tab`
+  asserts the configured mode inside the driver hold before it opens the tab,
+  and each session's reaper tick re-checks. Because the comparison is against
+  what the browser was *launched* with rather than against the previous config
+  value, a missed push is self-correcting, and a server restart, a session
+  started under an older config and an edit made while nothing was running all
+  converge the same way. The check is not gated by
+  `auto_restart_on_chrome_update` (that key is about Chrome upgrades), and a
+  session already in the configured mode is left strictly alone.
+
+  **A relaunch closes that profile's tabs** and their ids stop working, exactly
+  as it did when the parameter caused one, and as a Chrome-update restart does:
+  expected collateral of a launch-time flag, documented in the `infra` samples.
+  A push-driven relaunch has no call in flight to report it to, so the closed
+  tabs are dropped from tracking and a later call on one of those ids gets the
+  ordinary tab-gone answer. Turning the key on buys what it always did — on a
+  GPU-less host Chrome offers no WebGL at all, and a browser advertising zero
+  WebGL is a bot signal that gets order-data XHRs refused ([#29]).
+- **BREAKING: the `new_blank_tab` result no longer carries `software_webgl`.**
+  The mode is the operator's setting and nothing a caller can act on, so
+  reporting it was dead weight in every result. `relaunched` stays, and is the
+  one thing a caller does act on: true means this profile's Chrome was restarted
+  and its other tabs were closed, so their ids must be re-opened rather than
+  retried. For the same reason the WebGL mode is no longer mentioned in the
+  model-facing text at all — neither the `new_blank_tab` docstring nor the
+  server instructions string, both of which are sent to the agent on every
+  session, and neither of which can act on an operator-only setting. (The
+  instructions string is now shorter than it was before the parameter existed.)
+  The README's mentions are gone too; the key is documented in the `infra`
+  samples and the config schema.
 - **`navigate` is handed the browser's serialization of the URL it validated.**
   `validate_url` returns what the browser will actually request, so a host-only
   URL gains its root path (`amazon.com` → `https://amazon.com/`) and a space is
