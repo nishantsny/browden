@@ -23,6 +23,9 @@ EXEMPT_DIRS = {ROOT / "web_navigator" / "selenium_chrome"}
 
 LIFECYCLE = {"get_profile_dir", "is_running", "shutdown", "list_tabs", "list_handles",
              "new_blank_tab", "close_tab", "select_tab",
+             # Whether a blank tab would adopt the window the browser launched
+             # with: window bookkeeping the tab cap needs, no page content.
+             "has_unclaimed_window",
              # Launch-time browser configuration: replaces the browser (and so
              # every tab in it) without reading or acting on any page.
              "set_software_webgl", "software_webgl_enabled",

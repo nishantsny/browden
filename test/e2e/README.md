@@ -33,6 +33,7 @@ DNS (a navigation outcome, never a gate refusal).
 | `test_mcp_endpoint.py` | MCP server | tool list; new_blank_tab/list/query; **data: navigate refused**; screenshot; close |
 | `test_resource_caps.py` | MCP server | per-session tab cap & browser-session cap (trip + recover) |
 | `test_tab_cap_reclaim.py` | session-mgr | hitting the tab cap sweeps idle tabs and retries; refuses (sacrificing nothing) when all tabs are in use |
+| `test_relaunch_tab_bookkeeping.py` | session-mgr | **a relaunch's own window**: the launch's window becomes the tab the agent asked for, so a cap of 1 is usable, a relaunch at a cap of 1 doesn't wedge the session, and repeated relaunches never grow the browser's window count |
 | `test_idle_reaper.py` | session-mgr | **the reaper's timer**: one tick at the configured interval really closes an idle tab in Chrome and spares a used one; nothing is reaped before a tick lands |
 | `test_psl_read_gate.py` | MCP server | **PSL** host reduction: public-suffix subdomain & lookalike refused; listed registrable domain allowed (H1/H3) |
 | `test_fetch_tranco_pipeline.py` | setup | fetch_tranco id-resolve → download → parse → gzip → TrancoList membership |

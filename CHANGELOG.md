@@ -26,6 +26,27 @@ All notable changes to browden are documented here. The format follows
   that headed Chrome connects to through `DISPLAY`.
 
 ### Fixed
+- **A blank tab adopts the window its Chrome launched with instead of leaving it
+  open beside the new one.** Every launch — a cold start, an
+  `infra.software_webgl` change, the `auto_restart_on_chrome_update` restart,
+  healing a browser that died — brings up one window, and `new_blank_tab`
+  unconditionally opened a second: the first was then tracked by nobody, so
+  nothing could ever reclaim it (the idle sweep's reconcile only drops registry
+  entries whose window is gone) while it still counted against
+  `infra.max_tabs_per_session`. Each relaunch leaked one more, shrinking the
+  session's tab budget; at a cap of 1 the first relaunch wedged the session for
+  good — every later `new_blank_tab` raised `session limit of 1 tabs reached`
+  with nothing idle to reclaim. The tab cap is now judged on the count the
+  session would *end up* with, so a request that adopts costs no window. A
+  window somebody has already navigated is never taken over, and an incognito
+  tab cannot adopt one (it needs a target in its own browser context).
+- **A relaunch forgets the replaced browser's tab ids even when the replacement
+  never comes up.** The ids were dropped only after the new tab had been opened,
+  so a teardown followed by a failed launch (a devtools timeout, a Chrome binary
+  replaced mid-upgrade) left every handle of a dead browser in the registry and
+  the soup cache; they are now dropped the moment the teardown is known to have
+  happened. The next idle sweep's reconcile healed this, so the window was
+  bounded — but until then `list_tabs` reported tabs that no longer existed.
 - **The PSL provenance checkpoint is spelled `psl_checksum_sha256`**, not
   `pal_checksum_sha256` — it is the Public Suffix List. An existing install's
   block is migrated on the next refresh: the old key is read under the new name,

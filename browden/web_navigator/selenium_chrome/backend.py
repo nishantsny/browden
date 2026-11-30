@@ -134,6 +134,20 @@ def _switch(drv, handle: str) -> None:
         raise TabNotFoundError(f"tab {handle!r} is not open") from None
 
 
+# What the window Chrome comes up with reports while nothing has navigated it:
+# about:blank, or the new-tab page under either of its two spellings (which is
+# what a launch with no URL on the command line actually shows). Only such a
+# window is adopted by ``new_blank_tab`` — anything else means somebody is using
+# it, and taking it over would throw their page away. Matched EXACTLY, like the
+# read gate's own list of blank URLs: a "chrome://" prefix would wave through
+# chrome://settings and friends.
+_UNUSED_WINDOW_URLS = frozenset({
+    "about:blank",
+    "chrome://newtab/",
+    "chrome://new-tab-page/",
+})
+
+
 def _headless_enabled() -> bool:
     """Whether to launch Chrome headless, controlled by ``BROWDEN_HEADLESS``.
 
@@ -558,6 +572,12 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         # silently answering from the top page. See _replay_frames.
         self._frame_lost: set[str] = set()
         self._focused: str | None = None  # the handle select_tab last focused
+        # The window the running Chrome came up with, while no tab has been
+        # handed out for it yet. A launch always opens one, and the first blank
+        # tab asked for adopts it (see new_blank_tab) rather than opening a
+        # second one beside it. None once adopted, once it is gone, or with no
+        # browser running. See has_unclaimed_window.
+        self._unclaimed_window: str | None = None
 
     def get_profile_dir(self) -> Path:
         return self._profile_dir
@@ -642,6 +662,9 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         self._devtools_port = None
         self._incognito_context = None
         self._incognito_handles.clear()
+        # That browser's windows are gone with it, the one it started with among
+        # them; the next launch records its own (see _drv).
+        self._unclaimed_window = None
 
     def _session_alive(self, check_current: bool) -> bool:
         """Whether the attached driver is live; tears it down (no relaunch) on failure.
@@ -690,6 +713,11 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             opts.add_experimental_option("debuggerAddress", f"127.0.0.1:{port}")
             try:
                 self._driver = webdriver.Chrome(options=opts)
+                # Chrome always comes up with one window and nobody is holding
+                # an id for it, so the next blank tab is adopted into it. Read
+                # here, at the one place a launch happens, because this is the
+                # only moment it is unambiguous which window that is.
+                self._unclaimed_window = self._driver.current_window_handle
             except Exception:
                 self._teardown()
                 raise
@@ -742,16 +770,64 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         return tabs
 
     def list_handles(self) -> list[str]:
-        return list(self._drv().window_handles)
+        handles = list(self._drv().window_handles)
+        if self._unclaimed_window not in handles:
+            # The window the launch came up with has been closed (by a human, or
+            # by a gate bouncing it off-list) before any tab adopted it: there is
+            # nothing left to adopt, and has_unclaimed_window — which the session
+            # layer asks right after this — must not claim otherwise.
+            self._unclaimed_window = None
+        return handles
+
+    def has_unclaimed_window(self) -> bool:
+        """Whether a blank tab would adopt the launch's own window (see the interface)."""
+        return self._unclaimed_window is not None
+
+    def _claim_launch_window(self, drv) -> bool:
+        """Adopt the window this Chrome started with as the tab being opened, if we can.
+
+        A launch opens one window whichever way it was triggered — a cold start,
+        a mode switch, a Chrome-update restart, healing a browser that died. The
+        caller asking for a tab wants *a* blank tab, and that window is one: it
+        is blank, it is live, and no id names it. Opening a second one beside it
+        instead leaves it tracked by nobody and therefore unreclaimable (the
+        session's reconcile only drops registry entries whose windows are gone),
+        and still counted against ``infra.max_tabs_per_session`` — one leaked
+        window per launch, and at a cap of 1 a session that can never open a tab
+        again. See issue #212.
+
+        Returns False, leaving the caller to open a window, when the window is
+        gone or is no longer blank: a navigated window is somebody's page, and
+        the fix for a bookkeeping leak must not cost them that.
+        """
+        handle, self._unclaimed_window = self._unclaimed_window, None
+        if handle is None or handle not in drv.window_handles:
+            return False
+        try:
+            _switch(drv, handle)
+        except TabNotFoundError:
+            return False          # closed between the listing and the switch
+        url = drv.current_url
+        if url not in _UNUSED_WINDOW_URLS:
+            return False
+        if url != "about:blank":
+            # The new-tab page is "unused", not "blank": blank it, so an adopted
+            # tab is born exactly like an opened one rather than handing the
+            # caller a chrome:// URL it then has to navigate away from.
+            drv.get("about:blank")
+        return True
 
     def new_blank_tab(self, incognito: bool = False) -> TabInfo:
         drv = self._drv()
         if not incognito:
-            drv.switch_to.new_window("tab")
+            if not self._claim_launch_window(drv):
+                drv.switch_to.new_window("tab")
             return self._tabinfo(drv, selected=True)
 
         # An incognito tab is a page target in an incognito *browser context*,
-        # which only the browser-level CDP socket can create (see cdp.py).
+        # which only the browser-level CDP socket can create (see cdp.py), so
+        # there is nothing to adopt here: the launch's window lives in the
+        # ordinary context and stays on offer for the next plain tab.
         # Everything after that is an ordinary selenium window handle.
         #
         # The context stays inside this same Chrome and this same profile

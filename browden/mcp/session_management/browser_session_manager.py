@@ -289,6 +289,12 @@ class BrowserSessionManager:
 
         The cap is judged on the live tab count, inside the same driver op that
         opens the tab, so the check can't go stale between deciding and acting.
+        What is compared against it is the count the session would *end up* with:
+        a browser that has just launched owns one empty window that the backend
+        adopts instead of opening a second one
+        (``WebNavigatorBackend.has_unclaimed_window``), so such a request costs
+        no window at all. Counting it as if it did is what used to make a cap of
+        1 impossible to satisfy and leaked a window per relaunch (issue #212).
 
         Hitting it triggers a sweep and one retry. This is the only place that
         sweeps outside the reaper's tick, and deliberately so: the cost lands on
@@ -298,31 +304,63 @@ class BrowserSessionManager:
         "session limit reached" now means there was nothing idle left to reclaim,
         not merely that the reaper hadn't ticked yet.
         """
-        relaunched = False
+        relaunched = False      # what the caller is told
+        to_forget = False       # a replaced browser's ids, still tracked here
 
         def work():
-            nonlocal relaunched
+            nonlocal relaunched, to_forget
             # Before the cap check: on a relaunch the browser comes back with
             # one tab, so the count to judge is the new browser's, not the one
             # we just replaced. A no-op when the mode is already in force, which
             # is the ordinary case — the config only rarely changes under a
             # running browser, and a fresh one has nothing to relaunch.
-            relaunched = self._backend.set_software_webgl(self._software_webgl()) or relaunched
-            if len(self._backend.list_handles()) >= max_tabs:
+            if self._backend.set_software_webgl(self._software_webgl()):
+                # From here the old browser is down, whatever the rest of this
+                # attempt manages to do.
+                relaunched = to_forget = True
+            # list_handles first, deliberately: it is what (re)launches the
+            # browser, so the window question below is asked of the browser this
+            # tab will actually be opened in. An incognito tab always costs a
+            # window — it needs a target in its own browser context, so it
+            # cannot adopt the one the launch came up with.
+            live = len(self._backend.list_handles())
+            adopts = not incognito and self._backend.has_unclaimed_window()
+            if live + (0 if adopts else 1) > max_tabs:
                 raise _AtTabCap
             return self._backend.new_blank_tab(incognito=incognito)
+
+        async def attempt():
+            """One go at the whole thing, forgetting the replaced tabs either way.
+
+            The forget runs here rather than after a successful open because
+            ``work`` records the relaunch the moment the old Chrome has been
+            torn down, and everything after that — the launch inside
+            ``list_handles``, the cap, opening the tab — can still raise. On
+            that path the old browser is already dead while its handles are
+            still tracked, so they are dropped here too (issue #212). Nothing of
+            the old browser survives a relaunch, so every tracked handle goes;
+            the new tab is registered after this returns, which is also what
+            keeps its own id out of the drop. Once, not once per attempt: a
+            second drop would have nothing of the dead browser left to take, and
+            tabs another request opened in the new one are not ours to forget.
+            """
+            nonlocal to_forget
+            try:
+                return await self._run_driver(work)
+            finally:
+                if to_forget:
+                    to_forget = False
+                    self._forget_tabs_of_replaced_browser()
         try:
-            tab = await self._run_driver(work)
+            tab = await attempt()
         except _AtTabCap:
             logger.info(f"At the {max_tabs}-tab cap: sweeping idle tabs before giving up")
             await self._sweep_idle_locked()
             try:
-                tab = await self._run_driver(work)
+                tab = await attempt()
             except _AtTabCap:
                 raise RuntimeError(f"session limit of {max_tabs} tabs reached") from None
         logger.info(f"Created new tab: {tab.handle}")
-        if relaunched:
-            self._forget_tabs_of_replaced_browser(tab.handle)
         self._cache.invalidate(tab.handle)
         self._registry.touch(tab.handle)
         result = tab.as_dict(id=self._id(tab.handle))
@@ -331,18 +369,19 @@ class BrowserSessionManager:
         result["relaunched"] = relaunched
         return result
 
-    def _forget_tabs_of_replaced_browser(self, surviving: str) -> None:
-        """Drop every tracked tab but ``surviving``: their browser is gone.
+    def _forget_tabs_of_replaced_browser(self) -> None:
+        """Drop every tracked tab: the browser they lived in is gone.
 
         Runs on the loop thread, so it is atomic w.r.t. other coroutines. The
         handles are not merely stale, they name windows in a process that has
         exited — keeping them would hand a caller an id whose every use ends in
-        the tab-gone envelope, and keep its parsed DOM cached behind it.
+        the tab-gone envelope, and keep its parsed DOM cached behind it. Nothing
+        is spared: the replacement tab is tracked by its caller *after* this, so
+        it needs no exception here even in the (theoretical) case of a new
+        browser handing out a handle the dead one had used.
         """
         for handle in self._registry.tracked_ids():
-            if handle != surviving:
-                self._cache.invalidate(handle)
-                self._registry.forget(handle)
+            self._drop(handle)
 
     def _close_in_hold(self, handle: str) -> None:
         """Close ``handle``'s tab. Runs off the loop, inside the caller's driver hold.
