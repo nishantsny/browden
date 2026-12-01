@@ -22,6 +22,10 @@ The expected shape (see configs/samples/read_only_on_popular_websites.yaml):
                                      #   (use '.*' to allow any control on the host)
         paths: [<path regex>, ...]   # optional, defaults to [".*"]
         field_ids: [<id or name>]    # write-text / upload-file: label-less controls
+        paths_from: <file>           # page-rule list form only, in place of `path`: a JSON
+                                     #   array of URLs on this host, each granting its URL
+                                     #   path as a prefix at segment boundaries (relative
+                                     #   to this file's directory; see loader/paths_from.py)
         hidden_input: <bool>         # upload-file only: field_ids / accept also admit a
                                      #   file input the page hid behind its own button
         accept: [<accept value>]     # upload-file only: a file input with no id/name,
@@ -196,6 +200,21 @@ def _check_keys(keys, where: str) -> None:
             raise ConfigError(f"{where}.keys: {k!r} is not a key or chord: {e}") from None
 
 
+def _check_paths_from(rule: dict, where: str) -> None:
+    """The shape of ``paths_from``; the file itself is read and checked by the loader."""
+    value = rule["paths_from"]
+    if not isinstance(value, str) or not value.strip():
+        raise ConfigError(f"{where}.paths_from: must be a file path string, got {value!r}")
+    if "path" in rule:
+        raise ConfigError(
+            f"{where}: 'path' and 'paths_from' are mutually exclusive — list the pages "
+            f"inline or in the file, not both")
+    if rule.get("match_on", "path") != "path":
+        raise ConfigError(
+            f"{where}.paths_from: needs match_on: path — the listed URLs become path "
+            f"regexes, which never see a query or fragment")
+
+
 def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: bool,
                      allow_keys: bool = False, allow_hidden_input: bool = False,
                      allow_hidden_editor: bool = False) -> None:
@@ -211,7 +230,9 @@ def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: boo
         raise ConfigError(f"{where}: each page rule must be a mapping, got {type(rule).__name__}")
     allowed = {"path", "match_on"}
     if want_label:
-        allowed.add("label")
+        # Write actions only: `paths_from` names a JSON file of URLs that the
+        # loader turns into `path` regexes (loader/paths_from.py).
+        allowed.update(("label", "paths_from"))
     if allow_field_ids:
         allowed.add("field_ids")
     if allow_keys:
@@ -227,6 +248,8 @@ def _check_page_rule(rule, where: str, *, want_label: bool, allow_field_ids: boo
         _check_path_selector(rule["path"], f"{where}.path")
     if "match_on" in rule and rule["match_on"] not in ("path", "url"):
         raise ConfigError(f"{where}.match_on: must be 'path' or 'url', got {rule['match_on']!r}")
+    if "paths_from" in rule:
+        _check_paths_from(rule, where)
     if want_label:
         _check_label(rule, where)
     if "field_ids" in rule:

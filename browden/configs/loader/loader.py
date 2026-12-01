@@ -12,6 +12,8 @@ import yaml
 
 from ...mcp.validator.runtime_configuration import BrowdenRuntimeConfiguration
 from ...mcp.validator.tranco import TRANCO_FILENAME
+from .file_signature import FileSignature
+from .paths_from import expand_paths_from
 from .schema import ConfigError, validate_allowlist_data
 
 # loader/ -> configs/ -> browden/ -> repo root
@@ -20,8 +22,17 @@ SAMPLE_ALLOWLIST = _REPO_ROOT / "configs" / "samples" / "read_only_on_popular_we
 USER_CONFIG_DIR = Path("~/.browden")
 
 
-def load_runtime_configuration(path: Path | str) -> BrowdenRuntimeConfiguration:
-    """Read ``path``, verify it against the schema, and build the allowlist."""
+def load_runtime_configuration(path: Path | str, *,
+                               imports: dict[Path, FileSignature] | None = None
+                               ) -> BrowdenRuntimeConfiguration:
+    """Read ``path``, verify it against the schema, and build the allowlist.
+
+    Page rules' ``paths_from`` files are read here too (relative ones against
+    ``path``'s directory) and turned into ordinary ``path`` regexes. Pass
+    ``imports`` to learn which files those were: each is added, mapped to its
+    signature just before it was read, as soon as it is reached — so a load that
+    raises still reports the files it got to. The hot-reload poller watches them.
+    """
     path = Path(path).expanduser()
     try:
         text = path.read_text()
@@ -31,9 +42,11 @@ def load_runtime_configuration(path: Path | str) -> BrowdenRuntimeConfiguration:
         data = yaml.safe_load(text)
     except yaml.YAMLError as e:
         raise ConfigError(f"{path} is not valid YAML: {e}") from None
+    validated = validate_allowlist_data(data, source=str(path))
+    sections = expand_paths_from(validated, base_dir=path.parent, source=str(path),
+                                 imports={} if imports is None else imports)
     # The Tranco snapshot lives next to the allowlist file (setup fetches it there).
-    return BrowdenRuntimeConfiguration(validate_allowlist_data(data, source=str(path)),
-                           tranco_path=path.parent / TRANCO_FILENAME)
+    return BrowdenRuntimeConfiguration(sections, tranco_path=path.parent / TRANCO_FILENAME)
 
 
 def resolve_allowlist_path(explicit: str | None = None) -> Path | None:

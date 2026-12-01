@@ -95,3 +95,22 @@ def test_the_sample_names_only_the_text_event_frame_and_only_on_its_document(rul
     from browden.mcp.validator import hidden_frame_selectors
     assert hidden_frame_selectors(rules, DOC) == ("iframe.docs-texteventtarget-iframe",)
     assert hidden_frame_selectors(rules, OTHER) == ()
+
+
+def test_the_paths_from_variant_it_describes_reaches_the_listed_documents(tmp_path):
+    """The comment block's alternative: every `path:` swapped for `paths_from:`."""
+    text = SAMPLE.read_text()
+    path_line = "- path: ['^/document/d/DOCUMENT_ID(/.*)?$']"
+    assert text.count(path_line) == 4
+    (tmp_path / "allowlist.yaml").write_text(text.replace(path_line, "- paths_from: gdocs.json"))
+    (tmp_path / "gdocs.json").write_text(
+        '["https://docs.google.com/document/d/DOCUMENT_ID",'
+        ' "https://docs.google.com/document/d/ANOTHER_ID/edit"]')
+    listed = load_runtime_configuration(tmp_path / "allowlist.yaml").access_rules_for("/any/profile")
+    for action in ("click", "write-text", "press-key"):
+        assert check_action_host(listed, action, DOC) is None
+        assert check_action_host(listed, action, "https://docs.google.com/document/d/DOCUMENT_ID/view") is None
+        assert check_action_host(listed, action, "https://docs.google.com/document/d/ANOTHER_ID/edit") is None
+        for refused in (OTHER, "https://docs.google.com/document/d/ANOTHER_ID/view"):
+            with pytest.raises(ValidationError):
+                check_action_host(listed, action, refused)

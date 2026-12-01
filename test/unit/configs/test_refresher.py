@@ -94,7 +94,7 @@ def test_invalid_edit_keeps_last_good_and_stops_retrying(config):
     assert r.maybe_reload() is False   # fail-safe: not swapped
     assert r.runtime_configuration is before       # last-good retained
     # Signature was recorded, so the same broken file isn't re-parsed next tick.
-    assert r._stat == _stat_signature(config)
+    assert r._watched == {config: _stat_signature(config)}
     assert r.maybe_reload() is False
 
 

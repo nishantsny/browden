@@ -3,7 +3,8 @@ plus periodic hot-reload.
 
 The MCP server holds a single :class:`RuntimeConfigurationRefresher`. It owns the
 current ``BrowdenRuntimeConfiguration`` and, while the server runs, re-stats the
-backing config file every few seconds and swaps in a freshly-loaded one when the file changes — so
+backing config file (and every ``paths_from`` file it names) every few seconds
+and swaps in a freshly-loaded one when any of them changes — so
 an operator can tighten or loosen the gate without restarting the process.
 
 Lock-free by RCU / atomic pointer swap: a ``BrowdenRuntimeConfiguration`` is
@@ -28,6 +29,7 @@ from pathlib import Path
 
 from ...common.logger import logger
 from ...mcp.validator.runtime_configuration import BrowdenRuntimeConfiguration
+from .file_signature import FileSignature, file_signature
 from .loader import load_runtime_configuration
 from .schema import ConfigError
 
@@ -35,18 +37,9 @@ from .schema import ConfigError
 DEFAULT_RELOAD_INTERVAL_SECONDS = 10
 
 
-def _stat_signature(path: Path) -> tuple[float, int] | None:
-    """The change signature ``(st_mtime, st_size)`` of ``path``, or None if it can't be stat'd.
-
-    Pairing size with mtime catches a same-second edit that leaves the file the
-    same length but changed content — pure mtime can alias those on coarse
-    filesystem timestamp resolution.
-    """
-    try:
-        st = path.stat()
-    except OSError:
-        return None
-    return (st.st_mtime, st.st_size)
+def _stat_signature(path: Path) -> FileSignature:
+    """The change signature ``(st_mtime, st_size)`` of ``path``, or None if it can't be stat'd."""
+    return file_signature(path)
 
 
 class RuntimeConfigurationRefresher:
@@ -68,27 +61,36 @@ class RuntimeConfigurationRefresher:
     """
 
     def __init__(self, runtime_configuration: BrowdenRuntimeConfiguration, *,
-                 path: Path | None, interval: float = DEFAULT_RELOAD_INTERVAL_SECONDS):
+                 path: Path | None, watched: dict[Path, FileSignature],
+                 interval: float = DEFAULT_RELOAD_INTERVAL_SECONDS):
         self._runtime_configuration = runtime_configuration
         self._path = path
         self._interval = interval
-        # The signature of the file we just loaded; None for a static refresher.
-        self._stat = _stat_signature(path) if path is not None else None
+        # Every file the last load attempt read — the allowlist itself plus each
+        # `paths_from` file it named — with its signature as of that attempt.
+        # Empty for a static refresher.
+        self._watched = watched
         # Coroutines to await after a successful reload, in registration order.
         self._on_reload: list[Callable[[], Awaitable[None]]] = []
 
     @classmethod
     def from_path(cls, path: Path | str, *,
                   interval: float = DEFAULT_RELOAD_INTERVAL_SECONDS) -> "RuntimeConfigurationRefresher":
-        """Load ``path`` now and return a refresher that watches it for edits."""
+        """Load ``path`` now and return a refresher that watches it (and its imports) for edits."""
         path = Path(path).expanduser()
-        return cls(load_runtime_configuration(path), path=path, interval=interval)
+        # Signatures are taken before the reads: an edit racing the load then
+        # differs from what was recorded, and the next poll reloads it.
+        watched: dict[Path, FileSignature] = {path: _stat_signature(path)}
+        imports: dict[Path, FileSignature] = {}
+        runtime_configuration = load_runtime_configuration(path, imports=imports)
+        return cls(runtime_configuration, path=path, watched={**imports, **watched},
+                   interval=interval)
 
     @classmethod
     def static(cls, runtime_configuration: BrowdenRuntimeConfiguration
                ) -> "RuntimeConfigurationRefresher":
         """A refresher pinned to a fixed configuration — watches no file, never reloads."""
-        return cls(runtime_configuration, path=None)
+        return cls(runtime_configuration, path=None, watched={})
 
     @property
     def runtime_configuration(self) -> BrowdenRuntimeConfiguration:
@@ -112,29 +114,38 @@ class RuntimeConfigurationRefresher:
         self._on_reload.append(callback)
 
     def maybe_reload(self) -> bool:
-        """Hot-reload iff the watched config file's ``(mtime, size)`` signature changed.
+        """Hot-reload iff a watched file's ``(mtime, size)`` signature changed.
 
-        Fail-safe by design: a vanished or unreadable file, or a config that no
-        longer parses (a mid-edit save, invalid YAML), leaves the last-good
-        configuration in place — a security gate must never fall open or crash on
-        a bad edit. Returns True only when a fresh configuration was actually
-        swapped in.
+        The watched files are the allowlist plus every ``paths_from`` file the
+        *last load attempt* read — successful or not. Keeping a failed attempt's
+        files matters: if an edit to the YAML names a broken JSON file, fixing
+        that file (with the YAML untouched) must still trigger the retry.
+
+        Fail-safe by design: a vanished or unreadable allowlist, or a config that
+        no longer loads (a mid-edit save, invalid YAML, a missing or malformed
+        ``paths_from`` file), leaves the last-good configuration in place — a
+        security gate must never fall open or crash on a bad edit. Returns True
+        only when a fresh configuration was actually swapped in.
         """
         if self._path is None:
             return False
         sig = _stat_signature(self._path)
-        if sig is None or sig == self._stat:
-            return False  # gone/unreadable, or unchanged since last load — nothing to do
+        if sig is None:
+            return False  # allowlist gone/unreadable — keep what we have
+        current = {p: (sig if p == self._path else _stat_signature(p)) for p in self._watched}
+        if current == self._watched:
+            return False  # nothing changed since the last attempt
+        imports: dict[Path, FileSignature] = {}
         try:
-            new_runtime_configuration = load_runtime_configuration(self._path)
+            new_runtime_configuration = load_runtime_configuration(self._path, imports=imports)
         except ConfigError as e:
-            # Record the signature so we don't re-parse the same broken file
-            # every tick; the operator's next real edit changes it and we retry.
-            self._stat = sig
+            # Record the signatures so we don't re-parse the same broken files
+            # every tick; the operator's next real edit changes one and we retry.
+            self._watched = {**imports, self._path: sig}
             logger.warning(f"allowlist reload skipped, keeping last-good config: {e}")
             return False
         self._runtime_configuration = new_runtime_configuration  # atomic RCU swap: readers see old-or-new, never torn
-        self._stat = sig
+        self._watched = {**imports, self._path: sig}
         logger.info(f"Reloaded allowlist config from {self._path}")
         return True
 

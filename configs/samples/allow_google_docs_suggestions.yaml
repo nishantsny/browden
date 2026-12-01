@@ -72,6 +72,27 @@
 #
 # Replace DOCUMENT_ID with the id from the Doc's URL
 # (https://docs.google.com/document/d/<id>/edit).
+#
+# MORE THAN ONE DOC: put the Doc URLs in a JSON file next to this one and
+# replace each `path:` line below with `paths_from:` naming it:
+#
+#   ~/.browden/gdocs.json:
+#     ["https://docs.google.com/document/d/DOCUMENT_ID",
+#      "https://docs.google.com/document/d/ANOTHER_ID/edit"]
+#
+#   click:
+#     docs.google.com:
+#       - paths_from: gdocs.json      # relative to this file's directory; ~ works
+#         label: '(?is)(edit|insert|...)'   # the labels below, unchanged
+#   (and the same in each write-text and press-key rule)
+#
+# Each URL's path is a prefix at segment boundaries: .../document/d/DOCUMENT_ID
+# covers /edit, /view and everything else under that Doc, while
+# .../d/ANOTHER_ID/edit covers /edit and below only. Hosts must be exactly
+# docs.google.com, and a URL with no path is refused. browden watches the JSON
+# file like this one: appending a URL takes effect at the next reload, and a
+# broken save is ignored. Anything that can write the file widens what the agent
+# may do on Google Docs, so protect it exactly as you protect this allowlist.
 
 denylist: {}
 

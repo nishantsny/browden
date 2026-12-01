@@ -168,6 +168,12 @@ def _page_rule_from_mapping(rule: dict, *, want_label: bool, where: str) -> Page
     match_on = rule.get("match_on", "path")
     if match_on not in _MATCH_MODES:
         raise ValueError(f"{where}: match_on must be 'path' or 'url', got {match_on!r}")
+    if "paths_from" in rule:
+        # The loader replaces `paths_from` with the `path` regexes its file
+        # lists. One still here means the config skipped that step, and reading
+        # it as "no path" would default to every page: refuse instead.
+        raise ValueError(f"{where}: paths_from must be expanded by the config loader "
+                         f"(load the file with load_runtime_configuration)")
     raw = rule.get("path", rule.get("paths", [".*"]))
     label = None
     if want_label:

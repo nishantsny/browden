@@ -467,6 +467,44 @@ a substitute for — the third:
                 'Control+h', 'Control+Alt+m', 'Control+Alt+z']
    ```
 
+   **Page lists in a file: `paths_from`.** Instead of `path:`, a write-action
+   page rule (`click`, `write-text`, `press-key`, `upload-file`) can take
+   `paths_from: <file>`, naming a JSON array of URLs. The list can then grow,
+   by hand or from a script, without touching the rules, and several rules can
+   share one list:
+
+   ```yaml
+   write-text:
+     docs.google.com:
+       - paths_from: gdocs.json       # relative to this allowlist's directory; ~ works
+         label: '(?i)(find|replace with|comment|reply)'
+   ```
+
+   ```json
+   ["https://docs.google.com/document/d/ABC/edit",
+    "https://docs.google.com/document/d/XYZ"]
+   ```
+
+   Each URL's path is granted as a **prefix at segment boundaries**: it becomes
+   `^<path, regex-escaped, trailing slashes dropped>(/.*)?$`, so
+   `…/document/d/ABC/edit` admits `/document/d/ABC/edit` and
+   `/document/d/ABC/edit/x` but not `/document/d/ABC/view` or
+   `/document/d/ABCD/edit`. List `…/document/d/XYZ` to cover every view of that
+   Doc. Query and fragment are ignored. The load fails, naming the file and the
+   entry, when the file is missing or not a JSON array of strings, when a URL is
+   not `http`/`https`, when its host is not exactly the rule's host (`www.` and
+   subdomains count as different), or when its path is empty or `/` (which
+   would grant the whole host). `paths_from` cannot be combined with `path` or
+   with `match_on: url`. An empty array is valid and matches no page. The
+   files are watched like the allowlist: an edit to one takes effect at the next
+   reload, and an edit that breaks one is refused, keeping the last valid
+   config.
+
+   **The file is part of the policy.** Whatever can write it can widen what the
+   agent may click or type into, so keep it next to the allowlist in
+   `~/.browden/` under the same protection (see
+   [Protecting browden's own files](#protecting-browdens-own-files)).
+
 4. **allowed upload locations** — a fourth layer that exists for `upload_file` alone, because
    that action is the one that reads **your filesystem** and sends the bytes to a
    website. `allowed_upload_locations` lists the directories a file may be taken from, and is

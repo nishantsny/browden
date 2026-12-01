@@ -7,6 +7,27 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **A write-action page rule can take its pages from a JSON file:
+  `paths_from: <file>` in place of `path:`.** The file is a JSON array of URLs
+  (`["https://docs.google.com/document/d/ABC/edit", …]`), so an operator or a
+  script can add a page without editing the allowlist, and the `click`,
+  `write-text` and `press-key` rules for one site can share one list. A relative
+  path resolves against the allowlist's directory; `~` expands. Each URL's path
+  is granted as a prefix at segment boundaries, `^<escaped path>(/.*)?$`;
+  query and fragment are ignored. The load fails, naming the file and entry, on
+  a missing or non-JSON file, anything but an array of strings, a scheme other
+  than http/https, a host that is not exactly the rule's (`www.` and subdomains
+  included), and an empty or `/` path, which would grant the whole host.
+  `paths_from` with `path` or with `match_on: url` is refused; an empty array
+  matches nothing. Hot reload watches the listed files as well as the
+  allowlist, so an appended URL applies at the next poll, a broken save keeps
+  the last valid config, and fixing it is picked up even when the YAML is
+  unchanged. The file is part of the policy and needs the allowlist's
+  protection. A rule that reaches the gates with `paths_from` still in it
+  (a config built without the loader) is refused rather than read as "any
+  page".
+
 ### Security
 - **An `<input>` with no `type` is no longer treated as a clickable button.**
   HTML's default for a type-less `<input>` is `text`, but
