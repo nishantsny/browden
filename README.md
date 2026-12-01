@@ -492,9 +492,13 @@ a substitute for — the third:
    `/document/d/ABCD/edit`. List `…/document/d/XYZ` to cover every view of that
    Doc. Query and fragment are ignored. The load fails, naming the file and the
    entry, when the file is missing or not a JSON array of strings, when a URL is
-   not `http`/`https`, when its host is not exactly the rule's host (`www.` and
-   subdomains count as different), or when its path is empty or `/` (which
-   would grant the whole host). `paths_from` cannot be combined with `path` or
+   not `http`/`https`, when its host is not spelled exactly as the rule's host
+   key (an entry for `www.docs.google.com` or `sub.docs.google.com` under
+   `docs.google.com` is refused; the rule itself still applies to the key's
+   canonical host, `www.` stripped, like any other rule), or when its path is
+   empty or `/` (which would grant the whole host). A relative `paths_from`
+   resolves against the directory of the allowlist path as browden was given
+   it, without resolving symlinks. `paths_from` cannot be combined with `path` or
    with `match_on: url`. An empty array is valid and matches no page. The
    files are watched like the allowlist: an edit to one takes effect at the next
    reload, and an edit that breaks one is refused, keeping the last valid

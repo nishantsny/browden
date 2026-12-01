@@ -38,7 +38,7 @@ DEFAULT_RELOAD_INTERVAL_SECONDS = 10
 
 
 def _stat_signature(path: Path) -> FileSignature:
-    """The change signature ``(st_mtime, st_size)`` of ``path``, or None if it can't be stat'd."""
+    """The change signature of ``path`` (see :func:`file_signature`), or None if it can't be stat'd."""
     return file_signature(path)
 
 

@@ -12,18 +12,25 @@ All notable changes to browden are documented here. The format follows
   `paths_from: <file>` in place of `path:`.** The file is a JSON array of URLs
   (`["https://docs.google.com/document/d/ABC/edit", …]`), so an operator or a
   script can add a page without editing the allowlist, and the `click`,
-  `write-text` and `press-key` rules for one site can share one list. A relative
-  path resolves against the allowlist's directory; `~` expands. Each URL's path
+  `write-text`, `press-key` and `upload-file` rules for one site can share one
+  list. A relative path resolves against the directory of the allowlist path
+  as given (symlinks not resolved); `~` expands. Each URL's path
   is granted as a prefix at segment boundaries, `^<escaped path>(/.*)?$`;
   query and fragment are ignored. The load fails, naming the file and entry, on
   a missing or non-JSON file, anything but an array of strings, a scheme other
-  than http/https, a host that is not exactly the rule's (`www.` and subdomains
-  included), and an empty or `/` path, which would grant the whole host.
+  than http/https, an entry host not spelled exactly as the rule's host key
+  (`www.` or a subdomain is refused; the rule still applies to the key's
+  canonical host, as every rule does), and an empty or `/` path, which would
+  grant the whole host. Every failure, including an unusable path (`~nosuchuser`,
+  a NUL) and JSON nested too deep to decode, is a config error, so a reload
+  refuses it rather than crashing the tick.
   `paths_from` with `path` or with `match_on: url` is refused; an empty array
   matches nothing. Hot reload watches the listed files as well as the
   allowlist, so an appended URL applies at the next poll, a broken save keeps
   the last valid config, and fixing it is picked up even when the YAML is
-  unchanged. The file is part of the policy and needs the allowlist's
+  unchanged. A watched file's change signature is now mtime (ns), size, inode,
+  device and ctime, so a same-size `os.replace` that keeps the old mtime
+  (`cp -p`, `rsync -t`) is still seen. The file is part of the policy and needs the allowlist's
   protection. A rule that reaches the gates with `paths_from` still in it
   (a config built without the loader) is refused rather than read as "any
   page".

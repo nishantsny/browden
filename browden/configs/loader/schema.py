@@ -205,6 +205,12 @@ def _check_paths_from(rule: dict, where: str) -> None:
     value = rule["paths_from"]
     if not isinstance(value, str) or not value.strip():
         raise ConfigError(f"{where}.paths_from: must be a file path string, got {value!r}")
+    if "\0" in value:
+        raise ConfigError(f"{where}.paths_from: {value!r}: a path cannot contain a NUL byte")
+    try:
+        Path(value).expanduser()
+    except (OSError, RuntimeError, ValueError) as e:   # RuntimeError: ~nosuchuser
+        raise ConfigError(f"{where}.paths_from: {value!r}: not a usable path: {e}") from None
     if "path" in rule:
         raise ConfigError(
             f"{where}: 'path' and 'paths_from' are mutually exclusive — list the pages "

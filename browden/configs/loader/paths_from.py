@@ -52,11 +52,14 @@ def _read_url_list(path: Path, where: str, imports: dict[Path, FileSignature]) -
     imports[path] = file_signature(path)
     try:
         text = path.read_text(encoding="utf-8")
-    except (OSError, UnicodeDecodeError) as e:
+    except (OSError, ValueError) as e:   # ValueError covers UnicodeDecodeError and a NUL
         raise ConfigError(f"{where}: cannot read {path}: {e}") from None
     try:
         urls = json.loads(text)
-    except json.JSONDecodeError as e:
+    except (ValueError, RecursionError) as e:   # JSONDecodeError is a ValueError
+        # RecursionError: nesting deeper than the decoder will follow. Every
+        # failure here has to be a ConfigError, the one error the refresher
+        # treats as "refuse this reload, keep the last valid config".
         raise ConfigError(f"{where}: {path} is not valid JSON: {e}") from None
     if not isinstance(urls, list):
         raise ConfigError(

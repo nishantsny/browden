@@ -4,6 +4,7 @@ Real files under tmp_path throughout: the loader reads them, the refresher stats
 them, and nothing is faked.
 """
 import json
+import os
 from pathlib import Path
 
 import pytest
@@ -324,3 +325,63 @@ def test_refresher_picks_up_a_missing_file_once_it_is_created(tmp_path):
     _urls(tmp_path / "gdocs.json", [DOC])
     assert r.maybe_reload() is True
     assert _granted(r.runtime_configuration, "/document/d/ABC/edit")
+
+
+def test_upload_file_takes_it(tmp_path):
+    _urls(tmp_path / "gdocs.json", [DOC])
+    rc = load_runtime_configuration(_allowlist(tmp_path, action="upload-file"))
+    assert _granted(rc, "/document/d/ABC/edit", "upload-file")
+    assert not _granted(rc, "/document/d/OTHER/edit", "upload-file")
+
+
+# -- every failure is a ConfigError -------------------------------------------------
+
+
+def test_an_unknown_user_home_is_a_config_error(tmp_path):
+    # RuntimeError from expanduser on POSIX; on Windows the guessed home just
+    # doesn't exist. Either way the load refuses with a ConfigError.
+    with pytest.raises(ConfigError):
+        load_runtime_configuration(_allowlist(tmp_path, "~nosuchuser_browden_test/x.json"))
+
+
+def test_a_nul_in_the_path_is_a_config_error(tmp_path):
+    with pytest.raises(ConfigError, match="NUL"):
+        load_runtime_configuration(_allowlist(tmp_path, '"gdocs\\0.json"'))
+
+
+def test_too_deeply_nested_json_is_a_config_error(tmp_path):
+    (tmp_path / "gdocs.json").write_text("[" * 100_000 + "]" * 100_000)
+    with pytest.raises(ConfigError, match="not valid JSON"):
+        load_runtime_configuration(_allowlist(tmp_path))
+
+
+def test_refresher_refuses_deeply_nested_json_and_stops_retrying(tmp_path):
+    allowlist = _allowlist(tmp_path)
+    json_file = _urls(tmp_path / "gdocs.json", [DOC])
+    r = RuntimeConfigurationRefresher.from_path(allowlist)
+    good = r.runtime_configuration
+    json_file.write_text("[" * 100_000 + "]" * 100_000)
+    assert r.maybe_reload() is False
+    assert r.runtime_configuration is good
+    assert r.maybe_reload() is False
+
+
+def test_refresher_sees_a_same_size_replace_that_keeps_the_mtime(tmp_path):
+    """Swapping one doc id for another of the same length via os.replace, with
+    the old mtime preserved (cp -p / rsync -t), must still reload."""
+    allowlist = _allowlist(tmp_path)
+    json_file = _urls(tmp_path / "gdocs.json", ["https://docs.google.com/document/d/AAA"])
+    r = RuntimeConfigurationRefresher.from_path(allowlist)
+    assert _granted(r.runtime_configuration, "/document/d/AAA")
+
+    old = json_file.stat()
+    tmp = tmp_path / "gdocs.json.tmp"
+    _urls(tmp, ["https://docs.google.com/document/d/BBB"])
+    assert tmp.stat().st_size == old.st_size
+    os.utime(tmp, ns=(old.st_atime_ns, old.st_mtime_ns))
+    os.replace(tmp, json_file)
+    assert json_file.stat().st_mtime_ns == old.st_mtime_ns
+
+    assert r.maybe_reload() is True
+    assert _granted(r.runtime_configuration, "/document/d/BBB")
+    assert not _granted(r.runtime_configuration, "/document/d/AAA")   # revoked
