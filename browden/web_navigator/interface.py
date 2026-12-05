@@ -154,6 +154,20 @@ class WebNavigatorBackend(ABC):
         """Return the ids of all open tabs, cheaply (no per-tab metadata / focus changes)."""
 
     @abstractmethod
+    def has_unclaimed_window(self) -> bool:
+        """Whether the next blank tab would adopt a window that is already open.
+
+        A browser launch opens a window of its own, and the next
+        ``new_blank_tab`` takes that one over instead of opening a second one
+        beside it (see below). The session layer judges its tab cap on the live
+        window count, so it has to know whether opening a tab will *add* a
+        window or re-use one that is already counted — otherwise the launch's
+        own window eats a slot nobody can ever reclaim, and a cap of 1 can
+        never open a tab at all. Must not launch a browser or drive one: it only
+        reports what the implementation already knows.
+        """
+
+    @abstractmethod
     def new_blank_tab(self, incognito: bool = False) -> TabInfo:
         """Open a new empty tab and return it.
 
@@ -162,6 +176,12 @@ class WebNavigatorBackend(ABC):
         and storage, persisting nothing, and sharing that context with the
         session's other incognito tabs. It remains a tab of *this* profile, so
         the profile's access rules still govern it.
+
+        A browser that has just launched already has one empty window that no
+        tab id names; implementations adopt it (``has_unclaimed_window``) rather
+        than leaving it open beside the new tab, where nothing could ever
+        reclaim it. An incognito tab needs a target in its own browser context,
+        so it never adopts.
         """
 
     @abstractmethod

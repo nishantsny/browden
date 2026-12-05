@@ -151,6 +151,31 @@ async def test_a_relaunch_drops_the_ids_of_the_browser_it_replaced():
 
 
 @pytest.mark.asyncio
+async def test_a_relaunch_whose_replacement_never_comes_up_still_drops_the_old_ids():
+    """The ids must go when the teardown happened, not when the new tab succeeded.
+
+    The old browser is stopped before anything about the replacement can fail,
+    and plenty can — a devtools timeout, a Chrome binary replaced mid-upgrade.
+    Here the replacement cannot even be enumerated, so the open raises past the
+    caller with the dead browser's handles still tracked unless the drop runs on
+    the failing path too (issue #212). The next sweep's reconcile would heal it,
+    but until then ``list_tabs`` reports tabs that no longer exist.
+    """
+    backend = FakeBackend()
+    session = _session(backend, {"software_webgl": True})
+    session._registry.touch("h1")
+    session._cache._entries["h1"] = object()        # and its parsed DOM
+    backend.live = None                             # the replacement never answers
+
+    with pytest.raises(RuntimeError, match="list_handles unavailable"):
+        await session.new_blank_tab(max_tabs=10)
+
+    assert backend.relaunches == [True]              # the old browser really went down
+    assert session._registry.tracked_ids() == []     # ...and took its ids with it
+    assert "h1" not in session._cache._entries
+
+
+@pytest.mark.asyncio
 async def test_no_relaunch_keeps_the_other_tabs():
     backend = FakeBackend()
     session = _session(backend)

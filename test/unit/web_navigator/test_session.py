@@ -48,6 +48,10 @@ class FakeBackend:
         self.relaunches: list[bool] = []  # modes it was asked to switch to
         self.stops = 0  # times a running browser was actually stopped
         self.updated = False  # what restart_if_updated reports (and "does")
+        # The window a launch came up with, until a blank tab adopts it (see
+        # WebNavigatorBackend.has_unclaimed_window). None means every live
+        # window already belongs to a tab, which is the ordinary state.
+        self.unclaimed: str | None = None
 
     def _check(self, handle):
         if handle in self.missing:
@@ -98,8 +102,13 @@ class FakeBackend:
             raise RuntimeError("list_handles unavailable")
         return list(self.live)
 
+    def has_unclaimed_window(self):
+        return self.unclaimed is not None
+
     def new_blank_tab(self, incognito=False):
         self.calls.append(("new_blank_tab", incognito) if incognito else "new_blank_tab")
+        if not incognito:
+            self.unclaimed = None   # adopted, as the real backend does
         return TabInfo(handle="h2", url="about:blank", title="t", selected=True,
                        profile_dir=self.profile_dir, incognito=incognito)
 
@@ -1119,18 +1128,42 @@ async def test_a_push_skips_a_busy_session_and_the_tick_converges_it_after(monke
 class LiveCountBackend(FakeBackend):
     """FakeBackend whose new_blank_tab/close_tab actually move the live tab set,
     so the tab-cap check (which reads ``list_handles()``) sees a count that rises
-    and falls exactly like the real backend's does."""
+    and falls exactly like the real backend's does.
+
+    It models the two window facts the real backend has: a blank tab adopts the
+    window a launch came up with (so it adds none), and a relaunch replaces every
+    window with one such unadopted window. ``live`` starts as one tab a caller
+    already holds, not as a launch window, so a test reaches the just-launched
+    state by relaunching. What that arithmetic does to the tab cap is pinned
+    against a real Chrome in test/e2e/test_relaunch_tab_bookkeeping.py — the leak
+    lives in the gap between Chrome's window list and the registry, which a fake
+    can only assert by first being taught it."""
 
     def __init__(self):
         super().__init__()
         self.live = {"h1"}  # one tab already open
         self._next = 1
 
+    def _fresh_handle(self):
+        self._next += 1
+        return f"h{self._next}"
+
+    def set_software_webgl(self, enabled):
+        relaunched = super().set_software_webgl(enabled)
+        if relaunched:
+            # Every window of the old browser died with it; the replacement
+            # comes up with one window no tab has adopted yet.
+            self.unclaimed = self._fresh_handle()
+            self.live = {self.unclaimed}
+        return relaunched
+
     def new_blank_tab(self, incognito=False):
         self.calls.append(("new_blank_tab", incognito) if incognito else "new_blank_tab")
-        self._next += 1
-        handle = f"h{self._next}"
-        self.live.add(handle)
+        if self.unclaimed is not None and not incognito:
+            handle, self.unclaimed = self.unclaimed, None   # adopted: no new window
+        else:
+            handle = self._fresh_handle()
+            self.live.add(handle)
         return TabInfo(handle=handle, url="about:blank", title="t",
                        selected=True, profile_dir=self.profile_dir, incognito=incognito)
 

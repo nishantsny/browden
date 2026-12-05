@@ -183,16 +183,20 @@ def test_a_normal_tab_touches_no_cdp_at_all(mock_webdriver, chrome_os, devtools)
 
     tab = b.new_blank_tab()
 
-    drv.switch_to.new_window.assert_called_once_with("tab")
+    # This first tab adopts the window the launch came up with rather than
+    # opening one (see test_backend.py's adoption tests), so what pins the
+    # ordinary path here is that no CDP was involved either way.
     assert devtools.calls == []
     assert devtools.sockets == []
     assert tab.incognito is False
+    assert tab.handle == "h1"
 
 
 @patch("browden.web_navigator.selenium_chrome.backend.webdriver")
 def test_incognito_defaults_to_false(mock_webdriver, chrome_os, devtools):
     b, drv = _running_backend(mock_webdriver)
-    assert b.new_blank_tab().incognito is False
+    b.new_blank_tab()                                   # adopts the launch's window
+    assert b.new_blank_tab().incognito is False         # this one opens its own
     assert drv.switch_to.new_window.called
 
 

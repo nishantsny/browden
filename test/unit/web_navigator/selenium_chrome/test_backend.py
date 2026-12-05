@@ -437,6 +437,24 @@ def test_close_page_refocuses_a_survivor():
     assert drv.switch_to.window.call_args.args == ("h1",)
 
 
+def test_closing_an_already_gone_tab_reports_it_gone_even_as_the_only_handle():
+    """A vanished tab counts as closed, not as "the last tab".
+
+    The caller (``_close_in_hold``) drops its registry and cache entries on
+    TabNotFoundError and keeps them on any other error. So when a human closes
+    an off-list tab in Chrome mid-hold and one window survives, the last-tab
+    guard must not answer first: the tab is gone, and reporting it open leaves a
+    dead handle tracked and listed forever.
+    """
+    drv = _make_fake_driver(handles=("survivor",))
+    drv.switch_to.window.side_effect = NoSuchWindowException("no such window")
+    backend = _backend_with_driver(drv)
+
+    with pytest.raises(TabNotFoundError):
+        backend.close_tab("gone")
+    drv.close.assert_not_called()
+
+
 def test_close_page_last_tab_is_refused():
     drv = _make_fake_driver(handles=("only",))
     backend = _backend_with_driver(drv)
@@ -561,3 +579,164 @@ def test_installed_chrome_version_is_unknown_on_windows(monkeypatch):
     monkeypatch.setattr(backend.sys, "platform", "win32")
     assert backend._installed_chrome_version() is None
     assert version.calls == []
+
+
+# -- adopting the window a launch comes up with (issue #212) -------------------
+# Every launch opens one window — a cold start, a mode switch, a version
+# restart, healing a browser that died. Opening a second one beside it left it
+# live and tracked by nobody: unreclaimable (the session's reconcile only drops
+# registry entries whose window is gone) and counted against the tab cap for the
+# life of the browser. So the first blank tab asked for takes it over.
+#
+# Selenium is faked at the window boundary (which windows exist, which one is
+# focused, what each shows), because that is exactly what the decision reads.
+
+class FakeSwitchTo:
+    """``driver.switch_to``: opens windows and moves the focus, like Chrome's."""
+
+    def __init__(self, drv):
+        self._drv = drv
+        self.opened = 0
+
+    def new_window(self, kind):
+        assert kind == "tab"
+        self.opened += 1
+        handle = f"w{self.opened}"
+        self._drv.windows[handle] = "about:blank"
+        self._drv.current_window_handle = handle
+
+    def window(self, handle):
+        if handle not in self._drv.windows:
+            raise NoSuchWindowException("no such window")
+        self._drv.current_window_handle = handle
+
+
+class FakeWindowedDriver:
+    """A driver with real window bookkeeping: handles, focus and per-window URLs.
+
+    Starts the way an attached Chrome does, with the one window the launch
+    opened, showing the new-tab page (what a launch with no URL on its command
+    line actually displays — see the ``chrome://new-tab-page/`` assertions).
+    """
+
+    def __init__(self, launch_url="chrome://new-tab-page/"):
+        self.windows = {"launch": launch_url}
+        self.current_window_handle = "launch"
+        self.switch_to = FakeSwitchTo(self)
+        self.title = "t"
+        self.gets: list[str] = []
+
+    @property
+    def window_handles(self):
+        return list(self.windows)
+
+    @property
+    def current_url(self):
+        return self.windows[self.current_window_handle]
+
+    def get(self, url):
+        self.gets.append(url)
+        self.windows[self.current_window_handle] = url
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_the_first_blank_tab_adopts_the_window_the_launch_opened(mock_webdriver, chrome_os):
+    drv = FakeWindowedDriver()
+    mock_webdriver.Chrome.return_value = drv
+    be = _backend()
+
+    info = be.new_blank_tab()
+
+    assert info.handle == "launch"          # the caller holds the launch's window
+    assert drv.switch_to.opened == 0        # nothing was opened beside it
+    assert list(drv.windows) == ["launch"]
+    # Adopted, not merely handed over: a blank tab is blank, so the caller gets
+    # the same about:blank an opened window would have shown.
+    assert info.url == "about:blank"
+    assert drv.gets == ["about:blank"]
+    assert be.has_unclaimed_window() is False
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_the_next_blank_tab_opens_a_window_of_its_own(mock_webdriver, chrome_os):
+    drv = FakeWindowedDriver()
+    mock_webdriver.Chrome.return_value = drv
+    be = _backend()
+
+    first = be.new_blank_tab()
+    second = be.new_blank_tab()
+
+    assert first.handle != second.handle
+    assert drv.switch_to.opened == 1
+    assert len(drv.windows) == 2            # one adopted, one opened
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_a_relaunch_offers_its_own_window_for_adoption(mock_webdriver, chrome_os):
+    """The leak that compounded: one untracked window per relaunch, forever."""
+    first_drv, second_drv = FakeWindowedDriver(), FakeWindowedDriver()
+    mock_webdriver.Chrome.side_effect = [first_drv, second_drv]
+    be = _backend()
+    be.new_blank_tab()
+
+    assert be.set_software_webgl(True) is True      # the running browser is replaced
+    assert be.has_unclaimed_window() is False       # nothing is running to adopt from
+
+    adopted = be.new_blank_tab()
+
+    assert adopted.handle == "launch"
+    assert second_drv.switch_to.opened == 0
+    assert list(second_drv.windows) == ["launch"]   # the new browser holds one window
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_a_launch_window_somebody_has_navigated_is_left_alone(mock_webdriver, chrome_os):
+    """Adoption must not cost a human the page they opened in that window."""
+    drv = FakeWindowedDriver(launch_url="https://example.test/their-page")
+    mock_webdriver.Chrome.return_value = drv
+    be = _backend()
+
+    info = be.new_blank_tab()
+
+    assert info.handle != "launch"
+    assert drv.switch_to.opened == 1
+    assert drv.windows["launch"] == "https://example.test/their-page"
+    assert drv.gets == []                   # that window was not navigated at all
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_a_launch_window_that_is_gone_is_not_adopted(mock_webdriver, chrome_os):
+    drv = FakeWindowedDriver()
+    mock_webdriver.Chrome.return_value = drv
+    be = _backend()
+    be.list_handles()                       # the launch is what records the window...
+    assert be.has_unclaimed_window() is True
+
+    drv.windows.clear()                     # ...and the human closes it
+    drv.switch_to.new_window("tab")         # (a window has to remain for the handles)
+    assert be.list_handles() == ["w1"]
+    assert be.has_unclaimed_window() is False
+
+    info = be.new_blank_tab()
+
+    assert info.handle == "w2"              # a window of its own, not a dead handle
+    assert drv.switch_to.opened == 2
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_an_incognito_tab_leaves_the_launch_window_on_offer(mock_webdriver, chrome_os):
+    # An incognito tab is a target in its own browser context, so there is
+    # nothing for it to adopt; the launch's window stays available for the next
+    # plain tab rather than being consumed or closed.
+    drv = FakeWindowedDriver()
+    drv.windows["incognito"] = "about:blank"    # the target CDP creates
+    mock_webdriver.Chrome.return_value = drv
+    be = _backend()
+
+    with patch.object(backend.cdp, "create_browser_context", return_value="CTX"), \
+         patch.object(backend.cdp, "create_target", return_value="incognito"):
+        info = be.new_blank_tab(incognito=True)
+
+    assert info.handle == "incognito"
+    assert be.has_unclaimed_window() is True
+    assert be.new_blank_tab().handle == "launch"

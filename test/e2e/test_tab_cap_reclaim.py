@@ -43,35 +43,38 @@ def session(new_backend, tmp_path):
     return manager, clock
 
 
-# A freshly launched Chrome already owns one window, so a cap of 2 leaves room
-# for exactly one agent-opened tab — enough to sit at the cap with one tab that
-# the sweep is allowed to reclaim.
+# The window a freshly launched Chrome comes up with is adopted by the first tab
+# the agent asks for, so a cap of 2 is room for two agent tabs — two opens to sit
+# at the cap, with tabs the sweep is allowed to reclaim.
 MAX_TABS = 2
 
 
 @pytest.mark.asyncio
 async def test_cap_reclaims_an_idle_tab_and_the_retry_opens_one(session):
     manager, clock = session
-    first = await manager.new_blank_tab(max_tabs=MAX_TABS)  # now at the cap
+    first = await manager.new_blank_tab(max_tabs=MAX_TABS)
+    second = await manager.new_blank_tab(max_tabs=MAX_TABS)  # now at the cap
 
-    clock.t += IDLE_TTL_SECONDS + 1  # the agent leaves that tab alone for an hour
+    clock.t += IDLE_TTL_SECONDS + 1  # the agent leaves both tabs alone for an hour
 
-    second = await manager.new_blank_tab(max_tabs=MAX_TABS)
+    third = await manager.new_blank_tab(max_tabs=MAX_TABS)
 
-    assert second["id"] != first["id"]  # a genuinely new tab, not the old one back
+    assert third["id"] not in (first["id"], second["id"])  # a genuinely new tab
     open_ids = {t["id"] for t in await manager.list_tabs(gate=OPEN_READ_GATE)}
-    assert second["id"] in open_ids
+    assert third["id"] in open_ids
     assert first["id"] not in open_ids  # the idle tab was really closed in Chrome
     assert len(open_ids) <= MAX_TABS  # and the cap still holds
 
 
 @pytest.mark.asyncio
 async def test_cap_still_refuses_when_nothing_is_idle(session):
-    manager, _clock = session  # clock never advanced -> the tab stays fresh
+    manager, _clock = session  # clock never advanced -> the tabs stay fresh
     first = await manager.new_blank_tab(max_tabs=MAX_TABS)
+    second = await manager.new_blank_tab(max_tabs=MAX_TABS)
 
     with pytest.raises(RuntimeError, match=f"session limit of {MAX_TABS} tabs reached"):
         await manager.new_blank_tab(max_tabs=MAX_TABS)
 
-    # The in-use tab was not sacrificed to serve the request that failed.
-    assert first["id"] in {t["id"] for t in await manager.list_tabs(gate=OPEN_READ_GATE)}
+    # The in-use tabs were not sacrificed to serve the request that failed.
+    open_ids = {t["id"] for t in await manager.list_tabs(gate=OPEN_READ_GATE)}
+    assert {first["id"], second["id"]} <= open_ids
