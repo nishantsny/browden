@@ -8,6 +8,36 @@ All notable changes to browden are documented here. The format follows
 ## [Unreleased]
 
 ### Changed
+- **`deploy.sh` cuts a release by default, and tells you what to do next.**
+  Running it with no arguments used to redeploy and stop; it now works out the
+  next version, opens and merges the version-bump PR, deploys, runs the e2e and
+  tags — the whole job. It asks once to confirm the version before anything is
+  created, and `-y` (or `--yes` / `--no-prompt`) skips that. **If stdin is not a
+  terminal and `-y` was not given it refuses**, so a cron or a pipe cannot
+  publish unattended. The old deploy-and-stop behaviour is `--dry-run`, which is
+  also the only mode that accepts e2e test paths — naming tests without it is
+  refused rather than reinterpreted as "publish a release". Unknown options are
+  refused too, instead of being passed through to pytest as paths. Every run
+  opens with the mode it is in and the other commands available, and ends with a
+  block saying what happened and what to do next, including on the "checks still
+  running, re-run to resume" exit.
+
+### Fixed
+- **`deploy.sh --cut` could not create a prep PR at all: it reported the checks
+  of a PR called `#null` as failed.** `gh pr list --jq '.[0] | "\(.number) \(.state)"'`
+  returns the literal string `"null null"` when no PR matches, because `.[0]` of
+  an empty list is null and interpolating null stringifies it. The guard tested
+  for an empty string and for `"null"`, so `"null null"` passed both and the
+  script took the "a PR already exists" branch with `prep_num=null`. It then
+  waited for `#null`'s checks; `gh pr checks null` answers *"no pull requests
+  found"*, which is not its exit code 8 for pending, so the run died reporting
+  that the prep PR's checks had failed — having created nothing. This broke the
+  first real `--cut` run, i.e. every release from a clean start. The filter is
+  now `.[0] // empty`, the detection moved into a `prep_pr_state` function so it
+  could be tested with `gh` stubbed, and a non-numeric PR number is treated as
+  "no PR" (recoverable) rather than as a PR whose checks failed (fatal).
+
+### Changed
 - **The release flow is a resumable script, not a Claude skill.**
   `maintainers/github-release/SKILL.md` is deleted; everything it said now lives
   in `deploy.sh --help`, and the steps it used to drive by hand are
