@@ -188,8 +188,10 @@ RESUMING, CONCRETELY
   from git and gh, never from a state file), so allow for that time again.
   Exit 75 means "not finished, nothing wrong, come back" (CI still running).
   Exit 1 means something needs a human.
-  The temp prep worktree is removed once its PR is merged; a leftover one from an
-  earlier run is cleaned up by the next `--cut`.
+  The temp prep worktree is removed as soon as its PR exists -- before the merge,
+  because while it holds the release branch the merge cannot delete that branch
+  locally and reports a failure for a merge that worked. A leftover one from an
+  earlier run is cleaned up by the next `--cut`, on every path it can take.
 
 ENVIRONMENT
   BROWDEN_RELEASE_DIR   release checkout to deploy FROM ($HOME/projects/browser-guard-release)
@@ -372,6 +374,69 @@ Opened by \`$SELF\`. Merging this is the go-ahead: the same command then deploys
         log "gh pr create failed: $out"
     fi
     printf '%s\n' "$out" | sed -nE 's#.*/pull/([0-9]+).*#\1#p' | tail -1
+}
+
+# Remove the temp prep worktree and its local branch. Idempotent, and a no-op
+# when there is nothing to clean up, so it is called on EVERY --cut path --
+# including the one where the version is already settled on main and the prep
+# phase is skipped, which is how a leftover worktree from a failed earlier run
+# used to survive every subsequent release.
+#
+# It must run BEFORE the merge, never after. While this worktree holds
+# release/vX.Y.Z checked out, the local branch cannot be deleted; the release
+# checkout is a worktree of the same repository, so the merge's own
+# --delete-branch trips over it and exits non-zero. Nothing after the prep PR
+# exists reads this worktree: the branch is on origin and every later step reads
+# origin/main.
+remove_prep_worktree() {
+    local wt="${1:-}" branch="${2:-}"
+    [ -n "$wt" ] || return 0
+    if [ -d "$wt" ]; then
+        log "Removing the prep worktree at $wt"
+        git -C "$SOURCE_DIR" worktree remove --force "$wt" 2>/dev/null \
+            || rm -rf "$wt"
+    fi
+    git -C "$SOURCE_DIR" worktree prune
+    # -D, not -d: a squash merge means git does not see the branch as merged.
+    if [ -n "$branch" ]; then
+        git -C "$SOURCE_DIR" branch -D "$branch" 2>/dev/null || true
+    fi
+    return 0
+}
+
+# Land the prep PR, and decide what happened by asking GitHub rather than by
+# trusting an exit code.
+#
+# The merge command exits non-zero if ANY part of it fails, including the purely
+# local branch delete it does last. On the v1.13.0 cut the squash merge
+# SUCCEEDED, that local delete then failed (a leftover prep worktree held
+# release/v1.13.0), and the script reported "could not merge" about a PR that
+# was already on main -- turning a landed release into what looked like a dead
+# run. A non-zero exit here means "something went wrong", not "the merge did not
+# happen", and the difference is observable: ask.
+#
+# So on a non-zero exit, read the PR's real state with prep_pr_state (the tested
+# reader, rather than a second gh pr list) and only die when it genuinely did
+# not merge. gh's own output is logged either way -- a cleanup complaint is
+# worth seeing even when it is benign.
+merge_prep_pr() {
+    local prep_num="$1" branch="$2" out="" rc=0 state=""
+    out="$(gh pr merge "$prep_num" --squash --delete-branch --admin 2>&1)" || rc=$?
+    if [ -n "$out" ]; then
+        printf '%s\n' "$out"
+    fi
+    if [ "$rc" = 0 ]; then
+        return 0
+    fi
+    state="$(prep_pr_state "$branch")"
+    state="${state#* }"
+    if [ "$state" = "MERGED" ]; then
+        log "merge of #$prep_num exited $rc, but GitHub reports it MERGED — the merge
+     landed and only the cleanup complained; continuing. gh said: $out"
+        return 0
+    fi
+    die "could not merge #$prep_num — GitHub reports it as ${state:-unknown}, so the merge
+did NOT happen (exit $rc). Merge it yourself, then re-run to resume. gh said: $out"
 }
 
 # The menu, printed at the start and the end of every run so the next step is
@@ -732,6 +797,14 @@ Open it by hand against main, then re-run to resume — or delete the branch
             log "Prep PR #$prep_num is open and its CI is running now — starting the local deploy + e2e alongside it"
         fi
     fi
+
+    # Outside both branches on purpose: whichever way this stage went, the prep
+    # worktree has done its job once the PR exists on origin, and a leftover one
+    # from an earlier failed run must not survive into the merge below. The
+    # "already settled on main" branch skips the whole prep phase, so a cleanup
+    # inside stage 5c (which that branch also skips) would never run for it --
+    # exactly how .git/browden-release-prep-1.13.0 outlived its release.
+    remove_prep_worktree "$PREP_WT" "$PREP_BRANCH"
 fi
 
 # ---- 1-4. deploy the release checkout ------------------------------------
@@ -856,14 +929,19 @@ if [ "$PREP_PENDING" = 1 ]; then
         # prep PR from merging, because --admin bypasses required status checks
         # too. Do not move the merge above that loop, and do not make a failed
         # check non-fatal there.
+        #
+        # The teardown comes FIRST: the merge's --delete-branch cannot delete
+        # the local release/vX.Y.Z while the prep worktree holds it, and it
+        # exits non-zero when it cannot. Stage 0b already removed it; this
+        # second, idempotent call is what keeps the ordering invariant local to
+        # the merge, where a future edit can see it.
+        remove_prep_worktree "$PREP_WT" "$PREP_BRANCH"
         log "Merging prep PR #$prep_num (squash, admin override)"
         merged_now=1
-        gh pr merge "$prep_num" --squash --delete-branch --admin \
-            || die "could not merge #$prep_num — merge it yourself, then re-run to resume"
+        merge_prep_pr "$prep_num" "$PREP_BRANCH"
         git -C "$SOURCE_DIR" fetch --quiet origin main
     fi
 
-@@CLEANUP@@
     version_is_on_main "$CUT_VERSION" \
         || die "$CUT_VERSION still is not settled on origin/main after the prep merged — refusing to tag (check CHANGELOG.md and pyproject.toml on main)"
     log "$CUT_VERSION is settled on origin/main"

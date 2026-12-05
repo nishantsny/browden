@@ -7,6 +7,44 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **`deploy.sh --cut` no longer reports a merge that worked as a failure.**
+  Cutting v1.13.0 squashed and merged the prep PR, and then stopped with
+  `ERROR: could not merge #229 — merge it yourself, then re-run to resume`,
+  leaving the version on `main` but untagged. `gh pr merge --squash
+  --delete-branch --admin` does three things and exits non-zero if any of them
+  fails; the one that failed was the purely local branch delete it does last,
+  because the temp prep worktree still had `release/v1.13.0` checked out — and
+  the script read that exit code as "the merge did not happen". A non-zero exit
+  there now triggers a question to GitHub about the PR's actual state: if it is
+  `MERGED` the run continues and logs `gh`'s own complaint, and only a PR that
+  genuinely did not merge is fatal, with a message that distinguishes the two.
+- **The prep worktree is torn down before the merge, not after.** Nothing after
+  the prep PR exists reads that worktree, and while it holds the release branch
+  `--delete-branch` can never delete it locally — so the old order guaranteed
+  the failure above on every cut that built a prep worktree.
+- **A leftover prep worktree is cleaned up on every `--cut` path.** When the
+  version is already settled on `main` the prep phase is skipped, so a cleanup
+  living inside the merge stage never ran: `.git/browden-release-prep-1.13.0`
+  and its local branch survived the release and would have broken the next one
+  too. The teardown now runs on the `--cut` path whichever branch it takes, and
+  is a no-op when there is nothing to clean up.
+- **A `@@CLEANUP@@` placeholder left in the script by an earlier rewrite.** It
+  sat where the teardown belonged, passes `bash -n` (bash reads it as a command
+  name) and would have failed at runtime after the merge, on a path no test
+  reached and no `--cut` had got to yet.
+
+### Added
+- **Tests for the merge, the teardown and the phase order.** Every one of the
+  four bugs this script has shipped was an untested `gh` invocation found by a
+  human in a real release, so `merge_prep_pr` and `remove_prep_worktree` are
+  functions driven by `test/unit/maintainers/test_merge_prep_pr.py` with `gh`
+  stubbed and against real git worktrees — including the live transcript above,
+  and the `cannot delete branch` git failure the ordering fix exists to avoid.
+  `test_cut_phase_order.py` gains the teardown-before-merge ordering, the
+  cleanup-on-every-path invariant, and a check that no unexpanded placeholder
+  is left in the script.
+
 ## [1.13.0] — 2026-12-05
 
 ### Changed
