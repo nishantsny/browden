@@ -101,16 +101,40 @@ def create_browser_context(port: int, timeout: float = CDP_TIMEOUT_SECONDS) -> s
 
 
 def create_target(port: int, browser_context_id: str,
-                  timeout: float = CDP_TIMEOUT_SECONDS) -> str:
+                  timeout: float = CDP_TIMEOUT_SECONDS, *, new_window: bool = False) -> str:
     """Open a blank page target inside ``browser_context_id``; return its id.
 
     The target id is also the selenium window handle for that tab.
+
+    ``new_window`` asks Chrome to put the target in a window of its own instead
+    of as a tab in the window that happens to be frontmost. For an off-the-record
+    context that is what keeps an isolated tab from sitting indistinguishably
+    beside the profile's own tabs — incognito styling is a property of the
+    *window*, so an OTR tab sharing a normal window renders exactly like its
+    neighbours (issue #213).
     """
     sock = _Socket(port, timeout)
     try:
-        return sock.call("Target.createTarget",
-                         {"url": "about:blank",
-                          "browserContextId": browser_context_id})["targetId"]
+        params: dict = {"url": "about:blank", "browserContextId": browser_context_id}
+        if new_window:
+            params["newWindow"] = True
+        return sock.call("Target.createTarget", params)["targetId"]
+    finally:
+        sock.close()
+
+
+def window_id_for_target(port: int, target_id: str,
+                         timeout: float = CDP_TIMEOUT_SECONDS) -> int:
+    """The id of the browser window holding ``target_id``.
+
+    Only tabs' *targets* are visible to selenium (a window handle is a target
+    id), so which window a tab sits in cannot be read through the driver at all.
+    This is the browser-level answer, and the only way a test can assert that two
+    tabs are not in the same window.
+    """
+    sock = _Socket(port, timeout)
+    try:
+        return sock.call("Browser.getWindowForTarget", {"targetId": target_id})["windowId"]
     finally:
         sock.close()
 
