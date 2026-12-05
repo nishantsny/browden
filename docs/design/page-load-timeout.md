@@ -45,9 +45,13 @@ conclude the site cannot be automated.
 
 **Bound the wait, and make the expiry say what happened.**
 
-1. **`infra.page_load_timeout_seconds`, default 30.** A positive integer, like
-   the other `infra` caps. 30 s is well past a slow page on a slow link and well
-   short of looking hung. The number is also spelled in
+1. **`infra.page_load_timeout_seconds`, default 15.** A positive integer, like
+   the other `infra` caps. 15 s is past a slow page on a slow link and well short
+   of looking hung — and the choice is bounded on both sides by a real cost, not
+   just by taste: because expiry *aborts* the pending requests (see below), too
+   high a bound spends the whole wait holding the session's driver lock and
+   failing every other request on the profile, while too low a one kills a load
+   that would have finished. 15 s sits between those. The number is also spelled in
    `selenium_chrome/backend.py` as `DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS`, because
    `web_navigator` does not depend on the config layer (the same reason
    `_software_webgl` has a plain default); a test pins the two equal.
@@ -185,12 +189,12 @@ else. Bounding the wait fixes the duration without weakening the serialization.
 
 ## Tradeoffs taken
 
-- **30 s is a guess, not a measurement.** No page browden has been pointed at
-  takes that long to fire `load` when it is going to fire at all, but a slow link
-  on a heavy page could. That is why it is configurable, and why the error names
-  the setting.
+- **15 s is a judgement, not a measurement.** No page browden has been pointed
+  at takes that long to fire `load` when it is going to fire at all, but a slow
+  link on a heavy page could. It is the one number here with no evidence behind
+  it, which is why it is configurable and why the error names the setting.
 - **A navigation can now fail that previously succeeded**, on a page that genuinely
-  needs more than 30 s. The error says what to raise, and the tab is left on the
+  needs more than 15 s. The error says what to raise, and the tab is left on the
   page rather than bounced, so the agent can often read it and carry on.
 - **The diagnosis is best-effort.** Resource Timing can miss a request the
   browser never started, and a browser that will not answer the probe leaves

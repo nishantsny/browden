@@ -35,10 +35,14 @@ DEFAULT_SOFTWARE_WEBGL = False
 # own default is the W3C one, 300s, and the driver lock is held for the whole
 # navigation — so a single page with a subresource that never arrives made every
 # other request on the profile fail with "browser session busy" for five minutes.
-# 30s is well past a slow page on a slow link and well short of looking hung. The
-# backend spells the same number as its own fallback (it does not depend on this
-# layer); a test pins the two equal. See docs/design/page-load-timeout.md.
-DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS = 30
+# 15s is past a slow page on a slow link and well short of looking hung. It is
+# also chosen against what the bound actually costs: expiring ABORTS the pending
+# requests rather than pausing them, so a bound set too high spends the whole
+# wait holding the session's driver lock, while one set too low kills a load that
+# would have finished. The backend spells the same number as its own fallback (it
+# does not depend on this layer); a test pins the two equal.
+# See docs/design/page-load-timeout.md.
+DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS = 15
 
 
 class BrowdenRuntimeConfiguration:

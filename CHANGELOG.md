@@ -62,7 +62,7 @@ All notable changes to browden are documented here. The format follows
   MCP client gave up long before that, and when the 300 s did run out, Selenium's
   `TimeoutException` surfaced as an unmapped driver error, so nothing anywhere
   said the load event was the problem. `navigate` and `force_reload_tab` are now
-  bounded by **`infra.page_load_timeout_seconds` (default 30)**, re-read on every
+  bounded by **`infra.page_load_timeout_seconds` (default 15)**, re-read on every
   driver hand-out so an edit reaches a session already running. On expiry the tool
   returns an error naming the page title, whether the document parsed, and what
   the page was still waiting on, with `load_timed_out: true` and the tab left on

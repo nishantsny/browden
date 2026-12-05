@@ -196,7 +196,7 @@ TITLE_WAIT_SECONDS = 3
 # page with a subresource that never arrives made every other request on that
 # profile fail with "browser session busy" for five minutes, and the MCP client
 # gave up long before chromedriver said anything. See docs/design/page-load-timeout.md.
-DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS = 30
+DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS = 15
 
 # What was still outstanding when the bound expired, read AFTER the fact — which
 # is the whole difficulty. Chromedriver answers an expired bound by aborting the

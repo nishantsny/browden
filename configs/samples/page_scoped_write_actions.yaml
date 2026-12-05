@@ -85,4 +85,4 @@ infra:
   # tool returns an error naming the title, the readyState and the subresources
   # still outstanding, the tab is left on the page (its landing re-gated), and a
   # read may still work. Raise it for a genuinely slow page on a slow link.
-  page_load_timeout_seconds: 30
+  page_load_timeout_seconds: 15

@@ -679,7 +679,7 @@ Key points of the flow:
   pixel, one hung ad iframe), and since the driver lock is held for the whole
   navigation, an unbounded wait froze every other request on that profile with
   `browser session busy`. So the wait is capped by
-  `infra.page_load_timeout_seconds` (**30 s** by default; Chrome's own default is
+  `infra.page_load_timeout_seconds` (**15 s** by default; Chrome's own default is
   the W3C 300 s). The cap is re-read on every driver hand-out, so an edit reaches
   a session already running. On expiry the tool returns an error naming the page
   title, the document's `readyState` and the subresources still outstanding, with
