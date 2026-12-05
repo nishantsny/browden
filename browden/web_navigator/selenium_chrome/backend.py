@@ -840,7 +840,11 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         if self._incognito_context is None:
             self._incognito_context = cdp.create_browser_context(self._devtools_port)
             logger.info(f"Opened an incognito browser context (profile={self._profile_dir})")
-        handle = cdp.create_target(self._devtools_port, self._incognito_context)
+        # new_window: an OTR tab must not sit as a tab in the profile's own
+        # window, where it renders identically to the credentialed tabs beside
+        # it and an operator watching the screen cannot tell them apart.
+        handle = cdp.create_target(self._devtools_port, self._incognito_context,
+                                   new_window=True)
         self._incognito_handles.add(handle)
         # chromedriver lists targets from other browser contexts, so the new
         # handle is switchable like any other; select it so the caller gets the

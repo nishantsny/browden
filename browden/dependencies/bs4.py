@@ -5,7 +5,7 @@ the third-party packages. `SelectorSyntaxError` is raised by soupsieve when a CS
 selector is malformed; we re-export it so `dom/query.py` can translate it into a
 clean tool error.
 """
-from bs4 import BeautifulSoup
+from bs4 import BeautifulSoup, Comment, NavigableString
 from soupsieve.util import SelectorSyntaxError
 
-__all__ = ["BeautifulSoup", "SelectorSyntaxError"]
+__all__ = ["BeautifulSoup", "Comment", "NavigableString", "SelectorSyntaxError"]

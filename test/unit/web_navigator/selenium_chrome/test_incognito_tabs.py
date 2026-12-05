@@ -224,6 +224,44 @@ def test_incognito_tab_is_a_target_in_a_new_browser_context(mock_webdriver, chro
 
 
 @patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_the_incognito_target_asks_for_a_window_of_its_own(mock_webdriver, chrome_os, devtools):
+    """Issue #213: ``newWindow`` is what keeps an OTR tab out of the profile's window.
+
+    Chrome's incognito styling — dark window chrome, the badge — is a property of
+    the *window*, not of the tab or the browser context, so an off-the-record
+    target placed as a tab in the ordinary window renders exactly like the
+    credentialed tabs beside it: an operator watching the screen cannot tell which
+    tabs are isolated.
+
+    This pins the request browden makes. It deliberately does not claim what
+    Chrome then paints: whether a window whose targets all belong to a
+    CDP-created off-the-record context gets incognito styling is not something a
+    headless run can show (every target reports its own window id there, with or
+    without this flag), and it is not observable through the DOM at all.
+    """
+    b, _ = _running_backend(mock_webdriver)
+    b.new_blank_tab(incognito=True)
+
+    params = dict(next(p for method, p in devtools.calls if method == "Target.createTarget"))
+    assert params["newWindow"] is True
+    assert params["browserContextId"] == "CTX1"   # still in the incognito context
+    assert params["url"] == "about:blank"
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
+def test_a_plain_target_is_never_asked_for_with_new_window(mock_webdriver, chrome_os, devtools):
+    """An ordinary tab is still a tab in the current window, not a new window.
+
+    The adoption/tab-cap arithmetic and everything a user expects of
+    ``new_blank_tab`` is built on that, and the ordinary path does not go through
+    CDP at all — asserted here as the absence of any call.
+    """
+    b, _ = _running_backend(mock_webdriver)
+    b.new_blank_tab()
+    assert devtools.calls == []
+
+
+@patch("browden.web_navigator.selenium_chrome.backend.webdriver")
 def test_the_socket_is_opened_with_the_allowed_origin_and_closed(mock_webdriver, chrome_os, devtools):
     # _chrome_args pins --remote-allow-origins to this exact loopback origin;
     # anything else and Chrome >= 111 rejects the handshake.
