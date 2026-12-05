@@ -123,3 +123,24 @@ infra:
   # relaunches every running Chrome once the edit is picked up (within one
   # ~10s reload interval) and closes that profile's tabs with it.
   software_webgl: false
+  # How long `navigate` blocks before returning (chromedriver's
+  # pageLoadStrategy). `normal` waits for the load event: every subresource has
+  # arrived. `eager` returns at DOMContentLoaded, with subresources possibly
+  # still in flight. `none` returns as soon as the navigation commits, before
+  # there is a document to judge — strictly worse for a gating model, and
+  # accepted only for completeness.
+  #
+  # Left at `normal`, measured rather than assumed (issue #180): on a heavy
+  # commercial page `eager` saved 0.32s inside the navigate call and handed
+  # 0.23s of it back waiting for the title the page had not set yet — ~0.13s
+  # net, inside run-to-run noise. It is not free, either: a read issued
+  # back-to-back with the navigate, and the write gates' element checks, judge
+  # whatever exists at that instant, so content that only appears after load
+  # would be missing rather than merely stale. Worth changing for a page whose
+  # load event is held open by trackers that never finish; not worth it
+  # generally.
+  #
+  # Applies to browser sessions started after the edit: it is a capability of
+  # the automation session, so tabs already open keep what they were created
+  # with. Nothing is relaunched to converge it.
+  page_load_strategy: normal

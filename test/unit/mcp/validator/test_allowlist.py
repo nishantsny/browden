@@ -9,6 +9,7 @@ from browden.mcp.validator.runtime_configuration import (
     DEFAULT_MAX_BROWSER_SESSIONS,
     DEFAULT_MAX_TABS_PER_SESSION,
     DEFAULT_REAP_INTERVAL_SECONDS,
+    DEFAULT_PAGE_LOAD_STRATEGY,
     DEFAULT_SOFTWARE_WEBGL,
 )
 
@@ -407,6 +408,9 @@ def test_infra_defaults_when_the_section_is_absent():
     assert rc.reap_interval_seconds == DEFAULT_REAP_INTERVAL_SECONDS == 7200
     assert rc.auto_restart_on_chrome_update is DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE is True
     assert rc.software_webgl is DEFAULT_SOFTWARE_WEBGL is False
+    # The measured default (issue #180): `eager` saved ~0.13s net, inside noise,
+    # and buys a semantics change. So the knob exists and the default does not move.
+    assert rc.page_load_strategy == DEFAULT_PAGE_LOAD_STRATEGY == "normal"
 
 
 def test_infra_reap_interval_is_read_from_the_config():
@@ -420,6 +424,15 @@ def test_infra_auto_restart_on_chrome_update_can_be_turned_off():
     rc = BrowdenRuntimeConfiguration({"infra": {"auto_restart_on_chrome_update": False}})
     assert rc.auto_restart_on_chrome_update is False
     assert rc.reap_interval_seconds == DEFAULT_REAP_INTERVAL_SECONDS
+
+
+def test_infra_page_load_strategy_is_read_from_the_config():
+    for strategy in ("normal", "eager", "none"):
+        rc = BrowdenRuntimeConfiguration({"infra": {"page_load_strategy": strategy}})
+        assert rc.page_load_strategy == strategy
+    # An unset sibling keeps its default rather than following the one that was set.
+    rc = BrowdenRuntimeConfiguration({"infra": {"page_load_strategy": "eager"}})
+    assert rc.software_webgl is DEFAULT_SOFTWARE_WEBGL
 
 
 def test_infra_software_webgl_can_be_turned_on():

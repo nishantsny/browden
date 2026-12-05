@@ -59,6 +59,10 @@ The expected shape (see configs/samples/read_only_on_popular_websites.yaml):
       software_webgl: <bool>                  # every Chrome rasterises WebGL in software;
                                               #   changing it relaunches the running ones
                                               #   and closes their tabs (default false)
+      page_load_strategy: normal|eager|none   # how long `navigate` waits: the load event,
+                                              #   DOMContentLoaded, or commit (default
+                                              #   normal). Applies to browser sessions
+                                              #   started after the edit; see #180
 
 Any other top-level key is refused: an unknown section would be kept as rules
 no gate ever consults, so a typo like `clik:` would silently authorize nothing.
@@ -72,6 +76,7 @@ from pathlib import Path
 
 from ...common.key_chord import ANY_KEY, KeyRefused, parse_key
 from ...mcp.validator.allowlist import WRITE_ACTIONS
+from ...mcp.validator.runtime_configuration import PAGE_LOAD_STRATEGIES
 
 # Top-level sections that are not write actions, each checked by its own branch.
 _OTHER_SECTIONS = ("denylist", "read", "infra", "profiles", "allowed_upload_locations",
@@ -297,9 +302,16 @@ def _check_read(rules, where: str) -> None:
 def _check_infra(rules, source: str) -> None:
     """Validate the ``infra`` block: the process-wide session/tab caps and housekeeping.
 
-    Two shapes of key: the boolean switches in :data:`_INFRA_FLAGS`, and the
-    positive-integer caps. A `bool` is an `int` subclass, so the caps reject one
-    explicitly — `max_tabs_per_session: true` is a typo, not a cap of 1.
+    Three shapes of key: the boolean switches in :data:`_INFRA_FLAGS`, the
+    string enum ``page_load_strategy``, and the positive-integer caps. A `bool`
+    is an `int` subclass, so the caps reject one explicitly —
+    `max_tabs_per_session: true` is a typo, not a cap of 1.
+
+    ``page_load_strategy`` is checked against the exact set chromedriver accepts
+    rather than passed through: an unrecognised value would otherwise be refused
+    by chromedriver at session creation, which happens on the first navigate of a
+    relaunched browser — far from the edit that caused it, and with Chrome already
+    launched. Failing the load keeps the last-good config in force instead.
     """
     if not isinstance(rules, dict):
         raise ConfigError(f"{source}: infra must be a mapping, got {type(rules).__name__}")
@@ -307,6 +319,12 @@ def _check_infra(rules, source: str) -> None:
         if name in _INFRA_FLAGS:
             if not isinstance(value, bool):
                 raise ConfigError(f"{source}: infra.{name} must be a boolean, got {value!r}")
+            continue
+        if name == "page_load_strategy":
+            if value not in PAGE_LOAD_STRATEGIES:
+                raise ConfigError(
+                    f"{source}: infra.page_load_strategy must be one of "
+                    f"{', '.join(PAGE_LOAD_STRATEGIES)}, got {value!r}")
             continue
         if name not in {"max_browser_sessions", "max_tabs_per_session",
                         "reap_interval_seconds"}:

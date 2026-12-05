@@ -208,8 +208,18 @@ def _access_rules_for(session) -> BrowdenAccessRuleSet:
 
 
 def _backend_for(profile_dir: str | None) -> SeleniumChromeBackend:
-    """Build a backend bound to the resolved profile path (empty; no Chrome yet)."""
-    return SeleniumChromeBackend(profile_dir=_resolve_profile_dir(profile_dir))
+    """Build a backend bound to the resolved profile path (empty; no Chrome yet).
+
+    ``page_load_strategy`` goes in as a getter so a hot-reloaded
+    ``infra.page_load_strategy`` reaches the next browser session (the backend
+    reads it when it creates one). It does not go through the session store like
+    ``software_webgl``: that one needs a Chrome relaunch to converge, while this
+    is a chromedriver session capability that only a new session can carry, and
+    nothing here closes a user's tabs to apply it.
+    """
+    return SeleniumChromeBackend(
+        profile_dir=_resolve_profile_dir(profile_dir),
+        page_load_strategy=lambda: _refresher.runtime_configuration.page_load_strategy)
 
 
 def _tool(fn: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[dict]]:

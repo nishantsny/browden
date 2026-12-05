@@ -7,6 +7,23 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Added
+- **`infra.page_load_strategy` chooses how long `navigate` waits.** `normal`
+  (the default, unchanged) returns at the load event, `eager` at
+  DOMContentLoaded, `none` at navigation commit. browden previously never set
+  the capability at all, so it inherited whatever chromedriver defaulted to;
+  it is now always asked for explicitly and appears in the session's
+  capabilities. The default stays `normal` on the measurement in issue #180:
+  interleaved against the real backend, `eager` saved 0.32 s inside the
+  navigate call and handed 0.23 s of it straight back to the title wait,
+  because it returns before the page has set its title — ~0.13 s net, inside
+  run-to-run noise, in exchange for a navigate that can return while late
+  scripts are still arriving. The knob exists for the case the measurement
+  cannot speak to: a page whose load event is held open by trackers that never
+  finish. It is a capability of the automation session, so a change applies to
+  browser sessions started afterwards; tabs already open keep the strategy they
+  were created with, and nothing is relaunched to converge it.
+
 ### Fixed
 - **Closing a tab that is already gone reports it gone, even when one window is
   left.** `close_tab` asked "is this the last window?" before establishing that
