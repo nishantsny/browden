@@ -29,6 +29,16 @@ All notable changes to browden are documented here. The format follows
   already-cut version or a reshaped compare link, which is what makes it safe to
   re-run. `deploy.sh --release=<tag>` is unchanged and remains the low-level
   escape hatch for a version already settled on main.
+  A run that pushed `release/vX.Y.Z` and then died before opening its PR no
+  longer wedges the next one. `--cut` now also probes for the branch on origin,
+  but never adopts it: the prep is always rebuilt from today's `origin/main`, so
+  a stall that let other PRs merge cannot ship release notes missing their
+  `[Unreleased]` entries. The existing branch only decides what happens next —
+  identical to the rebuild, it is reused as it stands; recognisably a previous
+  run's prep (one commit, that subject, exactly `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`), it is replaced with `--force-with-lease`; anything else stops
+  the release and names the branch, so a hand-pushed commit is never destroyed.
+  Reached only when no PR exists, so there is nothing under review to overwrite.
 
 ### Fixed
 - **Closing a tab that is already gone reports it gone, even when one window is

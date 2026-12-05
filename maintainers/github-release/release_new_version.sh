@@ -249,6 +249,21 @@ version_is_on_main() {
     [ "$pyver" = "$ver" ]
 }
 
+# Is <sha> indistinguishable from a prep commit a previous run of THIS script
+# made for <version>? Used only to decide whether overwriting a branch is safe,
+# never to decide whether to trust and adopt it — see the comment at the push.
+# Deliberately total: one commit off its merge-base, that exact subject, and
+# exactly the three files the prep is allowed to touch. Anything else, including
+# a human's extra commit, fails and the caller stops.
+prep_branch_is_ours() {
+    local sha="$1" version="$2" base files
+    base="$(git -C "$SOURCE_DIR" merge-base "$sha" origin/main 2>/dev/null)" || return 1
+    [ "$(git -C "$SOURCE_DIR" rev-list --count "$base..$sha")" = 1 ] || return 1
+    [ "$(git -C "$SOURCE_DIR" log -1 --format=%s "$sha")" = "release: cut $version" ] || return 1
+    files="$(git -C "$SOURCE_DIR" diff --name-only "$base" "$sha" | sort | tr '\n' ' ')"
+    [ "$files" = "CHANGELOG.md pyproject.toml uv.lock " ]
+}
+
 if [ "$DO_STATUS" = 1 ]; then
     git -C "$SOURCE_DIR" fetch --quiet origin main --tags
     tag="$(latest_tag)"
@@ -355,6 +370,23 @@ if [ "$DO_CUT" = 1 ]; then
 
         if [ -z "$prep_pr" ] || [ "$prep_pr" = "null" ]; then
             log "No prep PR for $PREP_BRANCH — creating the version bump"
+            # A previous run can have pushed this branch and then died before the
+            # PR existed (a `gh` failure, a lost connection, a ^C). Probe for it,
+            # but do NOT adopt it: the branch cannot tell us the one thing that
+            # matters, which is whether its release notes are still complete.
+            # close_unreleased.py ran against origin/main's CHANGELOG as it was
+            # THEN; if main has gained [Unreleased] entries since, an adopted
+            # branch silently ships notes that are missing them, and every
+            # content check still passes. So always rebuild from today's main and
+            # use the probe only to decide whether overwriting is safe.
+            remote_sha="$(git -C "$SOURCE_DIR" ls-remote --exit-code --heads origin "$PREP_BRANCH" \
+                            2>/dev/null | cut -f1 || true)"
+            if [ -n "$remote_sha" ]; then
+                log "Branch $PREP_BRANCH already exists on origin at ${remote_sha:0:9} (no PR) — rebuilding to compare"
+                git -C "$SOURCE_DIR" fetch --quiet origin "refs/heads/$PREP_BRANCH" \
+                    || die "could not fetch the existing $PREP_BRANCH to compare against"
+            fi
+
             # A worktree of its own: the release checkout must stay clean on main
             # for the deploy, and the source checkout may be mid-edit by a human.
             rm -rf "$PREP_WT"
@@ -382,8 +414,31 @@ if [ "$DO_CUT" = 1 ]; then
             git -C "$PREP_WT" add pyproject.toml uv.lock CHANGELOG.md
             git -C "$PREP_WT" commit -q -m "release: cut $CUT_VERSION" \
                 || die "nothing to commit for $CUT_VERSION — is it already prepared?"
-            git -C "$PREP_WT" push -q -u origin "$PREP_BRANCH" \
-                || die "could not push $PREP_BRANCH"
+            # Three outcomes, and the force-push is only ever reached because we
+            # are inside the "no PR" branch: the PR probe above asked --state all,
+            # so nobody can be reviewing this branch or pushing fixes to it. The
+            # shape check is what keeps that honest — it turns "silently destroy
+            # someone's commit" into "stop and say which branch to look at".
+            if [ -z "$remote_sha" ]; then
+                git -C "$PREP_WT" push -q -u origin "$PREP_BRANCH" \
+                    || die "could not push $PREP_BRANCH"
+            elif [ "$(git -C "$SOURCE_DIR" rev-parse "$remote_sha^{tree}")" \
+                   = "$(git -C "$PREP_WT" rev-parse 'HEAD^{tree}')" ]; then
+                # Byte-for-byte what we just built, so the push would be a no-op
+                # on content. Leave the remote commit alone and just open its PR.
+                # The local branch stays diverged by one commit (same tree, later
+                # timestamp); it is deleted after the merge either way.
+                log "origin/$PREP_BRANCH is already identical to the rebuilt prep — reusing it"
+            elif prep_branch_is_ours "$remote_sha" "$CUT_VERSION"; then
+                log "origin/$PREP_BRANCH is a stale prep from an earlier run — replacing it"
+                git -C "$PREP_WT" push -q --force-with-lease="refs/heads/$PREP_BRANCH:$remote_sha" \
+                        -u origin "$PREP_BRANCH" \
+                    || die "could not replace $PREP_BRANCH (did it change under us? re-run)"
+            else
+                die "origin/$PREP_BRANCH exists, has no PR, and is not a prep commit this script made —
+refusing to touch it. Inspect it (git log origin/$PREP_BRANCH), then either open its PR by hand
+or delete it (git push origin --delete $PREP_BRANCH) and re-run."
+            fi
             prep_num="$(gh pr create --repo "$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \
                           --base main --head "$PREP_BRANCH" \
                           --title "release: cut $CUT_VERSION" \
