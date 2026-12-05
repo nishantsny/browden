@@ -7,6 +7,39 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Changed
+- **The release flow is a resumable script, not a Claude skill.**
+  `maintainers/github-release/SKILL.md` is deleted; everything it said now lives
+  in `deploy.sh --help`, and the steps it used to drive by hand are
+  `deploy.sh --cut`. That works out the next version (minor bump from the latest
+  tag, or `--cut=vX.Y.Z` for an exact one), opens the CHANGELOG/version-bump PR,
+  merges it once CI is green, then deploys, runs the full e2e and only on green
+  tags the tested commit and publishes. It is resumable: every run re-derives its
+  phase from git and `gh`, so repeating the same command after any interruption
+  continues from wherever it got to, and there is no state file to go stale.
+  Exit 75 means "not finished, nothing wrong, re-run" — the prep PR's checks are
+  still going. The motivation was token cost (issue #215): a skill's description
+  is loaded into every session whether or not a release is happening, while help
+  text is read only when asked for.
+  `deploy.sh --status` is a new read-only report (main's HEAD, the latest tag,
+  main's pyproject version, the version `--cut` would pick, the release
+  checkout's state, the service, the current `[Unreleased]` notes and any prep
+  PR). The CHANGELOG rewrite moved into `close_unreleased.py` so it could be
+  unit-tested; it refuses rather than guesses on an empty `[Unreleased]`, an
+  already-cut version or a reshaped compare link, which is what makes it safe to
+  re-run. `deploy.sh --release=<tag>` is unchanged and remains the low-level
+  escape hatch for a version already settled on main.
+  A run that pushed `release/vX.Y.Z` and then died before opening its PR no
+  longer wedges the next one. `--cut` now also probes for the branch on origin,
+  but never adopts it: the prep is always rebuilt from today's `origin/main`, so
+  a stall that let other PRs merge cannot ship release notes missing their
+  `[Unreleased]` entries. The existing branch only decides what happens next —
+  identical to the rebuild, it is reused as it stands; recognisably a previous
+  run's prep (one commit, that subject, exactly `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`), it is replaced with `--force-with-lease`; anything else stops
+  the release and names the branch, so a hand-pushed commit is never destroyed.
+  Reached only when no PR exists, so there is nothing under review to overwrite.
+
 ### Documentation
 - **`SECURITY.md` states the trust model `allowed_upload_locations` rests on.**
   The setting decides which files may leave the machine by **path**, and

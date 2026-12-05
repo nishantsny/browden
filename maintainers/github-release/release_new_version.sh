@@ -33,10 +33,22 @@
 #   BROWDEN_E2E_VENV     persistent venv to run e2e from     (default: a fresh one per run)
 #   BROWDEN_SKIP_LATENCY=1  skip the stage-5b latency gate (host problem already known)
 #
-# Usage:
+# Usage (run with --help for the full guide, which is the authority — this header
+# is a summary and the help text is what gets maintained):
 #   ~/scripts/deploy.sh                          # deploy + run the whole e2e suite
 #   ~/scripts/deploy.sh test/e2e/test_tabs.py    # deploy + run only these e2e tests
-#   ~/scripts/deploy.sh --release=v1.0.1         # deploy + e2e, THEN cut the release
+#   ~/scripts/deploy.sh --status                 # read-only: where everything stands
+#   ~/scripts/deploy.sh --cut                    # cut the next MINOR release, resumably
+#   ~/scripts/deploy.sh --cut=v1.13.0            # cut this exact version
+#   ~/scripts/deploy.sh --release=v1.0.1         # low-level: deploy + e2e, THEN tag
+#
+# --cut is the normal path and replaces the `release-browden` Claude skill this
+# script used to be driven by (issue #215): it works out the version, opens and
+# merges the CHANGELOG/version-bump PR, then deploys, e2es and tags. It is
+# RESUMABLE — every run re-derives its phase from git and gh, so repeating the
+# same command after any interruption continues from wherever it got to, and
+# there is no state file to go stale. Exit 75 means "not finished, nothing
+# wrong, re-run" (prep CI still going).
 #
 # --release=<tag> is the ONLY way the GitHub release steps run. gh presence + auth
 # are checked in preflight (start of the run) when --release is set, so an auth
@@ -50,6 +62,12 @@
 # created — nothing is pushed.
 set -euo pipefail
 
+# Where this script really lives, with every symlink resolved. ~/scripts/deploy.sh
+# is a symlink (via ~/.maintainers) to the copy inside the release checkout, so
+# `dirname "$0"` would name the symlink's directory and miss the helper files that
+# sit beside the real script.
+SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "$0")")" && pwd)"
+
 RELEASE_DIR="${BROWDEN_RELEASE_DIR:-$HOME/projects/browser-guard-release}"
 CONFIG="${BROWDEN_ALLOWLIST:-$HOME/.browden/allowlist.yaml}"
 SERVICE="${BROWDEN_SERVICE:-browden.service}"
@@ -57,6 +75,14 @@ SERVICE="${BROWDEN_SERVICE:-browden.service}"
 # the live service before it merges (the checkout must be on that branch). A
 # GitHub release (--release) is refused for anything but main — see preflight.
 DEPLOY_BRANCH="${BROWDEN_DEPLOY_BRANCH:-main}"
+# The checkout the prep worktree is branched from. Deliberately NOT the release
+# checkout: that one must stay clean and on main for the deploy's ff-pull, and a
+# worktree add would not disturb it but a human debugging one there would.
+SOURCE_DIR="${BROWDEN_SOURCE_DIR:-$HOME/projects/browser-guard}"
+# How long one --cut run waits for the prep PR's checks before giving up and
+# telling you to re-run. Bounded rather than unbounded so the script never looks
+# hung; re-running resumes, so a short wait costs nothing.
+CI_TIMEOUT="${BROWDEN_CI_TIMEOUT:-900}"
 # Health-check the port the live unit actually binds — read MCP_PORT from its
 # Environment rather than hardcode a literal, so this can never drift from the
 # service. Overridable via BROWDEN_PORT; validated (non-empty) in preflight.
@@ -64,24 +90,215 @@ PORT="${BROWDEN_PORT:-$(systemctl --user show "$SERVICE" -p Environment --value 
     | tr ' ' '\n' | sed -n 's/^MCP_PORT=//p' | head -1)}"
 VENV_PY="$RELEASE_DIR/.venv/bin/python"
 
-# Split out --release=<tag>; everything else is passed through to pytest as e2e args.
+log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
+die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
+
+usage() {
+    cat <<'USAGE'
+deploy.sh — deploy browden to the live service, and cut releases.
+
+  ~/scripts/deploy.sh                      deploy origin/main + run the whole e2e
+  ~/scripts/deploy.sh test/e2e/test_tabs.py   deploy + run only these e2e tests
+  ~/scripts/deploy.sh --status             read-only: where everything stands
+  ~/scripts/deploy.sh --cut                cut the next MINOR release, end to end
+  ~/scripts/deploy.sh --cut=v1.13.0        cut this exact version
+  ~/scripts/deploy.sh --release=v1.13.0    low-level: deploy + tag NOW, no prep
+
+WHICH ONE DO I WANT?
+  --cut. It is resumable and it does the whole job: works out the version, opens
+  the CHANGELOG/version-bump PR, merges it when CI is green, then deploys, runs
+  the e2e and only then tags and publishes. Run it again after any interruption
+  and it picks up from wherever it got to — it works the phase out from git and
+  gh every time, so there is no state file to go stale and no "where was I".
+
+  --release=<tag> skips the prep entirely and expects the version to be settled
+  on main already. It is the escape hatch, not the normal path.
+
+WHAT --cut DOES, PHASE BY PHASE
+  Each run re-derives the phase. Nothing is remembered between runs.
+
+  1. Version. --cut with no value bumps the MINOR of the latest tag (v1.12.0 ->
+     v1.13.0); patch releases need --cut=vX.Y.Z spelled out. Never invents a
+     version when you gave one.
+  2. Is the version already settled on origin/main (a `## [<version>]` section in
+     CHANGELOG.md AND a matching pyproject version)? If yes, straight to 5.
+  3. Otherwise: is there a release/v<version> PR?
+       none      -> make the prep branch in a temp worktree off origin/main: set
+                    the pyproject version, `uv lock --offline` (uv.lock pins the
+                    project's own version and CI runs `uv sync --locked`), move
+                    the [Unreleased] notes under a dated `## [<version>]`
+                    heading, fix the compare links, commit, push, open the PR.
+       open      -> wait for its checks. Green: squash-merge it. Red: stop and
+                    say which check failed. Still running: stop with exit 75 and
+                    say to re-run.
+       merged    -> continue.
+  4. Re-check the HARD RULE on origin/main now that the prep is in.
+  5. Deploy + e2e + tag, as --release does: fast-forward the release checkout,
+     sync the venv, validate the config, restart, run the full e2e, check the
+     latency budgets, and ONLY on a fully green run verify the preconditions
+     again, tag the tested commit and watch the `release` workflow fast-forward
+     `stable` and publish the Release.
+
+HARD RULE — the script enforces it, twice
+  A tag is never created unless, on origin/main: CHANGELOG.md has a
+  `## [<version>]` section for it, AND pyproject's version equals it. The tag's
+  own commit must already describe the release. Phase 4 checks it; the tag stage
+  checks it again against the very commit it is about to tag.
+
+FAIL-CLOSED, AND THE ONE POINT OF NO RETURN
+  Every deploy and e2e failure aborts before a tag exists, so a red run never
+  publishes. gh presence and auth are checked at the START of a release run, so
+  an auth problem costs seconds instead of a ~7-minute e2e. The point of no
+  return is `git push origin <tag>`: after that the tag is public even if the
+  workflow then fails. Everything before it is safe to re-run.
+
+  What is NOT fail-closed, by nature: a merge in phase 3 and the tag push are
+  real, outward-facing actions. The version is yours to choose — pass --cut=<tag>
+  if you do not want the minor bump.
+
+RESUMING, CONCRETELY
+  Interrupted anywhere -> run the same `--cut` line again.
+  Exit 75 means "not finished, nothing wrong, come back" (CI still running).
+  Exit 1 means something needs a human.
+  The temp prep worktree is removed once its PR is merged; a leftover one from an
+  earlier run is cleaned up by the next `--cut`.
+
+ENVIRONMENT
+  BROWDEN_RELEASE_DIR   release checkout to deploy FROM ($HOME/projects/browser-guard-release)
+  BROWDEN_SOURCE_DIR    checkout the prep worktree is made from ($HOME/projects/browser-guard)
+  BROWDEN_DEPLOY_BRANCH branch to deploy (default main); --release/--cut are main-only
+  BROWDEN_ALLOWLIST     allowlist the service loads (~/.browden/allowlist.yaml)
+  BROWDEN_SERVICE       systemd --user unit (browden.service)
+  BROWDEN_PORT          port to health-check (read from the unit's MCP_PORT)
+  BROWDEN_E2E_VENV      persistent venv to run e2e from (default: fresh per run)
+  BROWDEN_SKIP_LATENCY=1  skip the stage-5b latency gate (known host problem)
+  BROWDEN_CI_TIMEOUT    seconds to wait for prep-PR checks per run (default 900)
+
+GOTCHAS
+  * The `release` workflow only fires for a tag whose commit contains
+    .github/workflows/release.yml (true on main since the release-channel change).
+  * A 403 on the stable push / release create means repo Settings -> Actions ->
+    General -> Workflow permissions is not "Read and write" (or `stable` is
+    protected against the workflow). Fix it, then `gh run rerun <id>`.
+  * The Tranco snapshot lives beside the config in ~/.browden, not in the
+    checkout, so the release tree stays clean and the ff-pull just works.
+  * Untracked files in the release tree are ignored; only local *tracked* edits
+    abort the deploy.
+  * A plain `deploy.sh` (no flags) is the right tool for a routine redeploy. A
+    release always goes through --cut so the tag is only ever cut on a fresh,
+    green deploy + e2e.
+USAGE
+}
+
+# Split out the mode flags; everything else is passed through to pytest as e2e args.
 RELEASE_TAG=""
+CUT_VERSION=""
+DO_CUT=0
+DO_STATUS=0
 E2E_ARGS=()
 for arg in "$@"; do
     case "$arg" in
         --release=*) RELEASE_TAG="${arg#--release=}" ;;
+        --cut)       DO_CUT=1 ;;
+        --cut=*)     DO_CUT=1; CUT_VERSION="${arg#--cut=}" ;;
+        --status)    DO_STATUS=1 ;;
+        --help|-h)   usage; exit 0 ;;
         *)           E2E_ARGS+=("$arg") ;;
     esac
 done
 [ "${#E2E_ARGS[@]}" -gt 0 ] || E2E_ARGS=(test/e2e)
 
+if [ -n "$RELEASE_TAG" ] && [ "$DO_CUT" = 1 ]; then
+    echo "ERROR: --cut and --release are two ways to do the same thing; pick one." >&2
+    echo "       --cut is the one you want unless you know why you don't." >&2
+    exit 2
+fi
+
+# ---- helpers for --status and --cut ---------------------------------------
+
+# The newest vX.Y.Z tag on the remote. Asked of origin, not of a local tag list,
+# which can be stale or carry a tag that was never pushed.
+latest_tag() {
+    git -C "$SOURCE_DIR" ls-remote --tags --refs origin 'v*' \
+        | sed 's#.*refs/tags/##' \
+        | grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' \
+        | sort -t. -k1,1V -k2,2n -k3,3n \
+        | tail -1
+}
+
+# vX.Y.Z -> vX.(Y+1).0. Minor only: a patch release is a deliberate choice and
+# must be spelled out with --cut=vX.Y.Z, because nothing here can tell a bug fix
+# from a feature.
+next_minor() {
+    local cur="${1#v}" major minor
+    major="${cur%%.*}"
+    minor="${cur#*.}"; minor="${minor%%.*}"
+    printf 'v%s.%s.0' "$major" "$((minor + 1))"
+}
+
+# Is <version> settled on origin/main: a CHANGELOG section AND a matching
+# pyproject version? Reads blobs straight out of the fetched ref, so it never
+# depends on what any working tree currently holds.
+version_is_on_main() {
+    local ver="$1" ver_re pyver
+    ver_re="$(printf '%s' "$ver" | sed 's/\./\\./g')"
+    git -C "$SOURCE_DIR" show "origin/main:CHANGELOG.md" 2>/dev/null \
+        | grep -qE "^## \[${ver_re}\]" || return 1
+    pyver="$(git -C "$SOURCE_DIR" show "origin/main:pyproject.toml" 2>/dev/null \
+             | sed -nE 's/^version = "([^"]+)"/\1/p' | head -1)"
+    [ "$pyver" = "$ver" ]
+}
+
+# Is <sha> indistinguishable from a prep commit a previous run of THIS script
+# made for <version>? Used only to decide whether overwriting a branch is safe,
+# never to decide whether to trust and adopt it — see the comment at the push.
+# Deliberately total: one commit off its merge-base, that exact subject, and
+# exactly the three files the prep is allowed to touch. Anything else, including
+# a human's extra commit, fails and the caller stops.
+prep_branch_is_ours() {
+    local sha="$1" version="$2" base files
+    base="$(git -C "$SOURCE_DIR" merge-base "$sha" origin/main 2>/dev/null)" || return 1
+    [ "$(git -C "$SOURCE_DIR" rev-list --count "$base..$sha")" = 1 ] || return 1
+    [ "$(git -C "$SOURCE_DIR" log -1 --format=%s "$sha")" = "release: cut $version" ] || return 1
+    files="$(git -C "$SOURCE_DIR" diff --name-only "$base" "$sha" | sort | tr '\n' ' ')"
+    [ "$files" = "CHANGELOG.md pyproject.toml uv.lock " ]
+}
+
+if [ "$DO_STATUS" = 1 ]; then
+    git -C "$SOURCE_DIR" fetch --quiet origin main --tags
+    tag="$(latest_tag)"
+    log "Release status"
+    printf 'origin/main      %s  %s\n' \
+        "$(git -C "$SOURCE_DIR" rev-parse --short origin/main)" \
+        "$(git -C "$SOURCE_DIR" log -1 --format=%s origin/main | cut -c1-60)"
+    printf 'latest tag       %s\n' "${tag:-(none)}"
+    printf 'pyproject (main) %s\n' \
+        "$(git -C "$SOURCE_DIR" show origin/main:pyproject.toml \
+           | sed -nE 's/^version = "([^"]+)"/\1/p' | head -1)"
+    printf 'next --cut would be  %s\n' "$(next_minor "${tag:-v0.0.0}")"
+    printf 'release checkout %s  on %s%s\n' \
+        "$(git -C "$RELEASE_DIR" rev-parse --short HEAD)" \
+        "$(git -C "$RELEASE_DIR" rev-parse --abbrev-ref HEAD)" \
+        "$([ -n "$(git -C "$RELEASE_DIR" status --porcelain --untracked-files=no)" ] \
+           && echo '  (LOCAL TRACKED CHANGES — a deploy would refuse)' || echo '')"
+    printf 'service          %s\n' "$(systemctl --user is-active "$SERVICE" 2>&1)"
+    log "Unreleased notes on origin/main"
+    git -C "$SOURCE_DIR" show origin/main:CHANGELOG.md \
+        | awk '/^## \[Unreleased\]/{f=1;next} /^## \[/{f=0} f' | sed '/^$/d' | head -40
+    prep_branch="release/$(next_minor "${tag:-v0.0.0}")"
+    if gh pr list --head "$prep_branch" --state all -L 1 --json number,state \
+         --jq '.[] | "prep PR #\(.number) is \(.state)"' 2>/dev/null | grep . ; then
+        :
+    else
+        echo "no prep PR for $prep_branch"
+    fi
+    exit 0
+fi
+
 # Set to 1 only after a fully green deploy + e2e (just above the release stage).
 # The release stage is guarded on it, so even if a future edit weakened the
 # fail-fast (set -e / `|| die`) above, the tag stage can never run after a failure.
 deploy_ok=0
-
-log() { printf '\n\033[1;34m==> %s\033[0m\n' "$*"; }
-die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 # ---- 0. preflight ---------------------------------------------------------
 log "Preflight"
@@ -100,8 +317,9 @@ command -v uv >/dev/null        || die "uv not found (needed to build the e2e ve
 # When cutting a release, verify gh is present + authenticated NOW — at the start,
 # not after a ~7-minute deploy + e2e — so an auth problem fails in seconds instead
 # of wasting the whole run only to die at the tag step.
-if [ -n "$RELEASE_TAG" ]; then
+if [ -n "$RELEASE_TAG" ] || [ "$DO_CUT" = 1 ]; then
     command -v gh >/dev/null || die "gh CLI not found (needed to cut/watch the release)"
+    [ -d "$SOURCE_DIR" ] || die "source checkout not found: $SOURCE_DIR (set BROWDEN_SOURCE_DIR)"
     command -v timeout >/dev/null || die "timeout (coreutils) not found (needed to bound the release watch)"
     gh auth status >/dev/null 2>&1 || die "gh is not authenticated — run 'gh auth login'"
 fi
@@ -115,6 +333,177 @@ branch="$(git -C "$RELEASE_DIR" rev-parse --abbrev-ref HEAD)"
     || die "release tree has local tracked changes — refusing to deploy. Inspect: git -C '$RELEASE_DIR' status"
 
 before="$(git -C "$RELEASE_DIR" rev-parse --short HEAD)"
+
+# ---- 0b. --cut: get the version settled on main, resumably ----------------
+# Re-derives the phase from git and gh on every run, so an interrupted release is
+# resumed by repeating the same command. There is no state file on purpose: one
+# would be a second source of truth, and the first thing to go stale.
+if [ "$DO_CUT" = 1 ]; then
+    git -C "$SOURCE_DIR" fetch --quiet origin main --tags
+
+    if [ -z "$CUT_VERSION" ]; then
+        prev="$(latest_tag)"
+        [ -n "$prev" ] || die "no vX.Y.Z tag on origin to bump from — pass --cut=vX.Y.Z"
+        CUT_VERSION="$(next_minor "$prev")"
+        log "Latest tag is $prev; cutting the next minor: $CUT_VERSION"
+    fi
+    case "$CUT_VERSION" in
+        v[0-9]*.[0-9]*.[0-9]*) : ;;
+        *) die "--cut expects a vX.Y.Z tag, got '$CUT_VERSION'" ;;
+    esac
+    VER="${CUT_VERSION#v}"
+    PREP_BRANCH="release/$CUT_VERSION"
+    PREP_WT="$SOURCE_DIR/.git/browden-release-prep-$VER"
+
+    # Refuse a version that is already released, before doing any work for it.
+    if git -C "$SOURCE_DIR" ls-remote --exit-code --tags origin "$CUT_VERSION" >/dev/null 2>&1; then
+        die "$CUT_VERSION is already tagged on origin — nothing to cut (bump the version, or remove the stale tag)"
+    fi
+
+    if version_is_on_main "$CUT_VERSION"; then
+        log "$CUT_VERSION is already settled on origin/main (CHANGELOG + pyproject) — going straight to the deploy"
+    else
+        prep_pr="$(gh pr list --head "$PREP_BRANCH" --state all -L 1 \
+                     --json number,state --jq '.[0] | "\(.number) \(.state)"' 2>/dev/null || true)"
+        prep_num="${prep_pr% *}"
+        prep_state="${prep_pr#* }"
+
+        if [ -z "$prep_pr" ] || [ "$prep_pr" = "null" ]; then
+            log "No prep PR for $PREP_BRANCH — creating the version bump"
+            # A previous run can have pushed this branch and then died before the
+            # PR existed (a `gh` failure, a lost connection, a ^C). Probe for it,
+            # but do NOT adopt it: the branch cannot tell us the one thing that
+            # matters, which is whether its release notes are still complete.
+            # close_unreleased.py ran against origin/main's CHANGELOG as it was
+            # THEN; if main has gained [Unreleased] entries since, an adopted
+            # branch silently ships notes that are missing them, and every
+            # content check still passes. So always rebuild from today's main and
+            # use the probe only to decide whether overwriting is safe.
+            remote_sha="$(git -C "$SOURCE_DIR" ls-remote --exit-code --heads origin "$PREP_BRANCH" \
+                            2>/dev/null | cut -f1 || true)"
+            if [ -n "$remote_sha" ]; then
+                log "Branch $PREP_BRANCH already exists on origin at ${remote_sha:0:9} (no PR) — rebuilding to compare"
+                git -C "$SOURCE_DIR" fetch --quiet origin "refs/heads/$PREP_BRANCH" \
+                    || die "could not fetch the existing $PREP_BRANCH to compare against"
+            fi
+
+            # A worktree of its own: the release checkout must stay clean on main
+            # for the deploy, and the source checkout may be mid-edit by a human.
+            rm -rf "$PREP_WT"
+            git -C "$SOURCE_DIR" worktree prune
+            git -C "$SOURCE_DIR" branch -D "$PREP_BRANCH" 2>/dev/null || true
+            git -C "$SOURCE_DIR" worktree add -q -b "$PREP_BRANCH" "$PREP_WT" origin/main \
+                || die "could not create the prep worktree at $PREP_WT"
+
+            # pyproject version, then relock: uv.lock pins the project's own
+            # version and CI runs `uv sync --locked`, so a bump without a relock
+            # fails CI on the prep PR itself. --offline: no network needed, and
+            # nothing should resolve to a newer dependency as a side effect.
+            sed -i -E "0,/^version = \"[^\"]+\"/s//version = \"$VER\"/" "$PREP_WT/pyproject.toml"
+            grep -q "^version = \"$VER\"$" "$PREP_WT/pyproject.toml" \
+                || die "failed to set the pyproject version to $VER"
+            (cd "$PREP_WT" && uv lock --offline --quiet) || die "uv lock --offline failed"
+
+            # Close off [Unreleased]: move its notes under a dated heading, leave
+            # an empty [Unreleased], and re-point the compare links. Its own file
+            # (and unit-tested) because it edits the release notes, which is the
+            # one part of a release nobody can check after the fact.
+            python3 "$SCRIPT_DIR/close_unreleased.py" "$PREP_WT/CHANGELOG.md" "$VER" \
+                || die "CHANGELOG rewrite failed — fix CHANGELOG.md on main and re-run"
+
+            git -C "$PREP_WT" add pyproject.toml uv.lock CHANGELOG.md
+            git -C "$PREP_WT" commit -q -m "release: cut $CUT_VERSION" \
+                || die "nothing to commit for $CUT_VERSION — is it already prepared?"
+            # Three outcomes, and the force-push is only ever reached because we
+            # are inside the "no PR" branch: the PR probe above asked --state all,
+            # so nobody can be reviewing this branch or pushing fixes to it. The
+            # shape check is what keeps that honest — it turns "silently destroy
+            # someone's commit" into "stop and say which branch to look at".
+            if [ -z "$remote_sha" ]; then
+                git -C "$PREP_WT" push -q -u origin "$PREP_BRANCH" \
+                    || die "could not push $PREP_BRANCH"
+            elif [ "$(git -C "$SOURCE_DIR" rev-parse "$remote_sha^{tree}")" \
+                   = "$(git -C "$PREP_WT" rev-parse 'HEAD^{tree}')" ]; then
+                # Byte-for-byte what we just built, so the push would be a no-op
+                # on content. Leave the remote commit alone and just open its PR.
+                # The local branch stays diverged by one commit (same tree, later
+                # timestamp); it is deleted after the merge either way.
+                log "origin/$PREP_BRANCH is already identical to the rebuilt prep — reusing it"
+            elif prep_branch_is_ours "$remote_sha" "$CUT_VERSION"; then
+                log "origin/$PREP_BRANCH is a stale prep from an earlier run — replacing it"
+                git -C "$PREP_WT" push -q --force-with-lease="refs/heads/$PREP_BRANCH:$remote_sha" \
+                        -u origin "$PREP_BRANCH" \
+                    || die "could not replace $PREP_BRANCH (did it change under us? re-run)"
+            else
+                die "origin/$PREP_BRANCH exists, has no PR, and is not a prep commit this script made —
+refusing to touch it. Inspect it (git log origin/$PREP_BRANCH), then either open its PR by hand
+or delete it (git push origin --delete $PREP_BRANCH) and re-run."
+            fi
+            prep_num="$(gh pr create --repo "$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \
+                          --base main --head "$PREP_BRANCH" \
+                          --title "release: cut $CUT_VERSION" \
+                          --body "Cuts **$CUT_VERSION**: version bump, lockfile, and the \`[Unreleased]\` section dated and closed off.
+
+Opened by \`deploy.sh --cut\`. Merging this is the go-ahead: the same command then deploys, runs the full e2e and only on green tags $CUT_VERSION and publishes the Release." \
+                          --json number --jq .number 2>/dev/null)" \
+                || prep_num="$(gh pr list --head "$PREP_BRANCH" -L 1 --json number --jq '.[0].number')"
+            [ -n "$prep_num" ] || die "opened the branch but could not find its PR — check gh pr list"
+            log "Prep PR #$prep_num opened for $CUT_VERSION"
+            prep_state="OPEN"
+        else
+            log "Prep PR #$prep_num for $CUT_VERSION is $prep_state"
+        fi
+
+        if [ "$prep_state" = "CLOSED" ]; then
+            die "prep PR #$prep_num was closed without merging — reopen it, or delete branch $PREP_BRANCH and re-run"
+        fi
+
+        if [ "$prep_state" != "MERGED" ]; then
+            log "Waiting up to ${CI_TIMEOUT}s for #$prep_num's checks"
+            deadline=$(( $(date +%s) + CI_TIMEOUT ))
+            while :; do
+                # `gh pr checks` exits 0 all-pass, 8 still-pending, 1 some-failed.
+                checks_rc=0
+                checks_out="$(gh pr checks "$prep_num" 2>&1)" || checks_rc=$?
+                case "$checks_rc" in
+                    0) log "Checks green on #$prep_num"; break ;;
+                    8) : ;;
+                    *) printf '%s\n' "$checks_out"
+                       die "checks failed on prep PR #$prep_num — fix them and re-run (nothing has been tagged)" ;;
+                esac
+                [ "$(date +%s)" -lt "$deadline" ] || {
+                    printf '%s\n' "$checks_out"
+                    log "Checks still running on #$prep_num after ${CI_TIMEOUT}s — nothing is wrong."
+                    log "Re-run the same command to resume: $0 --cut=$CUT_VERSION"
+                    exit 75   # EX_TEMPFAIL: not finished, nothing broken
+                }
+                sleep 20
+            done
+
+            log "Merging prep PR #$prep_num (squash)"
+            gh pr merge "$prep_num" --squash --delete-branch \
+                || die "could not merge #$prep_num — merge it yourself, then re-run to resume"
+            git -C "$SOURCE_DIR" fetch --quiet origin main
+        fi
+
+        # The prep worktree has done its job; review fixes went to the branch,
+        # which is now merged.
+        if [ -d "$PREP_WT" ]; then
+            git -C "$SOURCE_DIR" worktree remove --force "$PREP_WT" 2>/dev/null \
+                || rm -rf "$PREP_WT"
+            git -C "$SOURCE_DIR" worktree prune
+        fi
+        # -D, not -d: the squash merge means git does not see the branch as merged.
+        git -C "$SOURCE_DIR" branch -D "$PREP_BRANCH" 2>/dev/null || true
+
+        version_is_on_main "$CUT_VERSION" \
+            || die "$CUT_VERSION still is not settled on origin/main after the prep merged — refusing to tag (check CHANGELOG.md and pyproject.toml on main)"
+        log "$CUT_VERSION is settled on origin/main"
+    fi
+
+    # Hand over to the deploy + tag pipeline below.
+    RELEASE_TAG="$CUT_VERSION"
+fi
 
 # ---- 1. fast-forward to origin/$DEPLOY_BRANCH ----------------------------
 log "Fetching + fast-forwarding $RELEASE_DIR to origin/$DEPLOY_BRANCH"
