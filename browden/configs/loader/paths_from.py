@@ -26,6 +26,7 @@ files, checks every URL, and hands the gates ordinary ``path`` regexes, so
 nothing downstream knows ``paths_from`` exists.
 """
 import json
+import os
 import re
 from pathlib import Path
 
@@ -34,12 +35,24 @@ from ...mcp.validator.allowlist import WRITE_ACTIONS, _normalize_path
 from .file_signature import FileSignature, file_signature
 from .schema import ConfigError
 
+# A page list is a policy file an operator maintains, not a data feed: 1 MiB is
+# ~10k Google Docs URLs. The cap exists so an oversized or garbage file fails
+# as a refused reload (last-good config stays) instead of as a MemoryError the
+# poll loop retries every tick.
+MAX_IMPORT_BYTES = 1 << 20
+
 
 def resolve_paths_from(value: str, base_dir: Path) -> Path:
     """Where ``paths_from: value`` points: ``~`` expanded, a relative path taken
     against ``base_dir`` (the directory of the allowlist that names it)."""
     path = Path(value).expanduser()
-    return path if path.is_absolute() else base_dir / path
+    path = path if path.is_absolute() else base_dir / path
+    # Normalized (lexically — symlinks are deliberately NOT resolved) so that two
+    # spellings of one file are one cache and one ``imports`` key. Otherwise
+    # ``gdocs.json`` and ``sub/../gdocs.json`` in two rules read the file twice,
+    # and an edit landing between the reads leaves one action judging the old
+    # list and another the new one for a poll period.
+    return Path(os.path.normpath(path))
 
 
 def _read_url_list(path: Path, where: str, imports: dict[Path, FileSignature]) -> list[str]:
@@ -50,6 +63,17 @@ def _read_url_list(path: Path, where: str, imports: dict[Path, FileSignature]) -
     being recorded as already seen.
     """
     imports[path] = file_signature(path)
+    try:
+        size = path.stat().st_size
+    except OSError as e:
+        raise ConfigError(f"{where}: cannot read {path}: {e}") from None
+    if size > MAX_IMPORT_BYTES:
+        # Without this the read and json.loads are unbounded, so a multi-GB file
+        # at this path raises MemoryError — not a ConfigError, so the refresher's
+        # poll loop logs it and retries the whole read every tick, forever.
+        raise ConfigError(
+            f"{where}: {path} is {size} bytes, over the {MAX_IMPORT_BYTES}-byte "
+            f"limit for an imported page list")
     try:
         text = path.read_text(encoding="utf-8")
     except (OSError, ValueError) as e:   # ValueError covers UnicodeDecodeError and a NUL
@@ -86,7 +110,12 @@ def _path_regex(url: str, host: str, where: str) -> str:
     if parsed.scheme not in ("http", "https"):
         raise ConfigError(f"{where}: {url!r}: scheme must be http or https, got {parsed.scheme!r}")
     key = parse_url(f"https://{host}/")
-    if key is None or parsed.host != key.host:
+    # A trailing root dot is dropped on both sides before comparing: "example.com."
+    # and "example.com" are the same host, the section key is allowed to carry the
+    # dot, and the matcher's shared ``canonical_host`` drops it too — so without
+    # this a legal key spelling refused its own documents with an error naming two
+    # hosts a reader would call identical.
+    if key is None or parsed.host.rstrip(".") != key.host.rstrip("."):
         raise ConfigError(
             f"{where}: {url!r} is on host {parsed.host!r}, not this rule's host {host!r} "
             f"(hosts must match exactly)")
@@ -109,9 +138,16 @@ def _expand_rule(rule: dict, host: str, *, base_dir: Path, where: str,
     if file not in cache:
         cache[file] = _read_url_list(file, f"{where}.paths_from", imports)
     regexes: list[str] = []
+    # ``seen`` rather than ``regex not in regexes``: the list membership test is
+    # linear, so deduplicating n URLs cost O(n^2). ``maybe_reload`` is called
+    # synchronously from the refresher's poll loop, which runs on the server's
+    # asyncio loop, so that time is a stall of EVERY browden tool call, and a
+    # list a script grows is the advertised use of this feature.
+    seen: set[str] = set()
     for i, url in enumerate(cache[file]):
         regex = _path_regex(url, host, f"{where}.paths_from: {file}[{i}]")
-        if regex not in regexes:
+        if regex not in seen:
+            seen.add(regex)
             regexes.append(regex)
     expanded = {k: v for k, v in rule.items() if k != "paths_from"}
     # An empty list is a valid file: the rule then matches no page.

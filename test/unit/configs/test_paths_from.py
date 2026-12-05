@@ -385,3 +385,73 @@ def test_refresher_sees_a_same_size_replace_that_keeps_the_mtime(tmp_path):
     assert r.maybe_reload() is True
     assert _granted(r.runtime_configuration, "/document/d/BBB")
     assert not _granted(r.runtime_configuration, "/document/d/AAA")   # revoked
+
+
+# -- review follow-ups: the import is bounded, read once, and dotted keys work --
+
+def test_a_file_over_the_size_cap_is_a_refused_config_not_a_memory_error(tmp_path):
+    """An oversized list must fail as a ConfigError.
+
+    The refresher treats only ConfigError as "refuse this reload, keep the last
+    good config"; anything else reaches the poll loop's bare except, which logs
+    and continues *without* recording the file, so the same unbounded read is
+    retried every tick forever.
+    """
+    from browden.configs.loader.paths_from import MAX_IMPORT_BYTES
+    allowlist = _allowlist(tmp_path)
+    padding = "x" * 200
+    urls = [f"https://{HOST}/document/d/{i}{padding}" for i in range(MAX_IMPORT_BYTES // 200 + 50)]
+    big = _urls(tmp_path / "gdocs.json", urls)
+    assert big.stat().st_size > MAX_IMPORT_BYTES
+
+    with pytest.raises(ConfigError) as e:
+        load_runtime_configuration(allowlist)
+    assert "over the" in str(e.value) and "limit for an imported page list" in str(e.value)
+
+
+def test_two_spellings_of_one_file_are_read_once(tmp_path):
+    """Both rules must see the same snapshot, so the file is one cache key.
+
+    Keyed on the unresolved path, ``gdocs.json`` and ``sub/../gdocs.json`` were
+    two keys and two reads: an edit landing between them left one action judging
+    the old list and the other the new one until the next poll.
+    """
+    (tmp_path / "sub").mkdir()
+    _urls(tmp_path / "gdocs.json", [DOC])
+    allowlist = tmp_path / "allowlist.yaml"
+    allowlist.write_text(
+        f"write-text:\n"
+        f"  {HOST}:\n"
+        f"    - paths_from: gdocs.json\n"
+        f"      label: '.*'\n"
+        f"click:\n"
+        f"  {HOST}:\n"
+        f"    - paths_from: sub/../gdocs.json\n"
+        f"      label: '.*'\n"
+    )
+    imports: dict = {}
+    rc = load_runtime_configuration(allowlist, imports=imports)
+
+    assert len(imports) == 1, f"one file, one import key: {list(imports)}"
+    assert _granted(rc, "/document/d/ABC/edit")
+    assert _granted(rc, "/document/d/ABC/edit", action="click")
+
+
+def test_a_host_key_with_a_trailing_root_dot_accepts_its_own_documents(tmp_path):
+    """``docs.google.com.`` and ``docs.google.com`` are the same host.
+
+    The matcher's shared ``canonical_host`` drops the root dot, so a dotted key
+    does govern the host's pages — but the expansion compared the raw parsed
+    hosts and refused every entry with an error naming two hosts a reader would
+    call identical.
+    """
+    _urls(tmp_path / "gdocs.json", [DOC])
+    allowlist = tmp_path / "allowlist.yaml"
+    allowlist.write_text(
+        f"write-text:\n"
+        f"  {HOST}.:\n"
+        f"    - paths_from: gdocs.json\n"
+        f"      label: '.*'\n"
+    )
+    rc = load_runtime_configuration(allowlist)
+    assert _granted(rc, "/document/d/ABC/edit")

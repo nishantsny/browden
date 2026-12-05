@@ -114,7 +114,7 @@ class RuntimeConfigurationRefresher:
         self._on_reload.append(callback)
 
     def maybe_reload(self) -> bool:
-        """Hot-reload iff a watched file's ``(mtime, size)`` signature changed.
+        """Hot-reload iff a watched file's stat signature changed.
 
         The watched files are the allowlist plus every ``paths_from`` file the
         *last load attempt* read — successful or not. Keeping a failed attempt's
@@ -144,6 +144,13 @@ class RuntimeConfigurationRefresher:
             self._watched = {**imports, self._path: sig}
             logger.warning(f"allowlist reload skipped, keeping last-good config: {e}")
             return False
+        except BaseException:
+            # Anything the loader did not turn into a ConfigError still has to
+            # leave the attempt's files recorded, or the poll loop (which logs
+            # and continues) re-reads the same failing files every tick forever.
+            # The last-good config stays either way; this is about not thrashing.
+            self._watched = {**imports, self._path: sig}
+            raise
         self._runtime_configuration = new_runtime_configuration  # atomic RCU swap: readers see old-or-new, never torn
         self._watched = {**imports, self._path: sig}
         logger.info(f"Reloaded allowlist config from {self._path}")
