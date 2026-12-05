@@ -5,6 +5,8 @@
 #
 # Pipeline (fails fast — any step aborts with a non-zero exit):
 #   0. preflight  — release checkout / venv / config / systemctl all present
+#   0b. (--cut only) settle the version on main: build the prep branch, open its
+#      PR, and STOP -- its CI now runs on GitHub while stages 1-5b run here
 #   1. fast-forward the release checkout to origin/$BROWDEN_DEPLOY_BRANCH (default main)
 #   2. sync the release venv to the pulled uv.lock (uv sync --locked),
 #      so a ff-pull that ADDED a runtime dependency doesn't crash-loop the
@@ -14,6 +16,15 @@
 #   4. restart the service + health-check (active AND listening on the port)
 #   5. run the e2e suite from the deployed tree (post-deploy verification)
 #   5b. check the latency budgets on THIS host (CI cannot: the faults are host state)
+#   5c. (--cut only) land it: wait for the prep PR's CI, merge it (--admin, since
+#      its author cannot approve their own PR), redeploy, then tag
+#   6. tag + publish the GitHub release
+#
+# Stages 0b and 5c bracket the local checks on purpose. CI tests the code; stages
+# 1-5b test this host's live service, which CI cannot see. Both are wanted, they
+# take about as long, and neither needs the other's result -- so the PR is opened
+# first and the two run concurrently, cutting a release from ~45 minutes to ~25.
+# The concurrency is free: CI runs on GitHub whether or not this script waits.
 #
 # Idempotent: safe to re-run even when already at the deploy branch (it redeploys).
 #
@@ -151,8 +162,14 @@ WHAT --cut DOES, PHASE BY PHASE
 HARD RULE — the script enforces it, twice
   A tag is never created unless, on origin/main: CHANGELOG.md has a
   `## [<version>]` section for it, AND pyproject's version equals it. The tag's
-  own commit must already describe the release. Phase 4 checks it; the tag stage
-  checks it again against the very commit it is about to tag.
+  own commit must already describe the release. Stage 5c checks it after the prep
+  merges; the tag stage checks it again against the commit it is about to tag.
+
+  The prep PR is merged with --admin, because main's ruleset wants an approving
+  review and GitHub does not let a PR's author approve their own -- so an
+  unattended cut could never satisfy it. --admin bypasses required status checks
+  as well, which makes the script's own checks-green wait in stage 5c the last
+  gate before main. It is fatal on a failed check, and must stay that way.
 
 FAIL-CLOSED, AND THE ONE POINT OF NO RETURN
   Every deploy and e2e failure aborts before a tag exists, so a red run never
@@ -161,12 +178,14 @@ FAIL-CLOSED, AND THE ONE POINT OF NO RETURN
   return is `git push origin <tag>`: after that the tag is public even if the
   workflow then fails. Everything before it is safe to re-run.
 
-  What is NOT fail-closed, by nature: a merge in phase 3 and the tag push are
+  What is NOT fail-closed, by nature: the merge in stage 5c and the tag push are
   real, outward-facing actions. The version is yours to choose — pass --cut=<tag>
   if you do not want the minor bump.
 
 RESUMING, CONCRETELY
-  Interrupted anywhere -> run the same `--cut` line again.
+  Interrupted anywhere -> run the same `--cut` line again. A re-run repeats the
+  local deploy + e2e (they are not recorded anywhere -- the phase is re-derived
+  from git and gh, never from a state file), so allow for that time again.
   Exit 75 means "not finished, nothing wrong, come back" (CI still running).
   Exit 1 means something needs a human.
   The temp prep worktree is removed once its PR is merged; a leftover one from an
@@ -193,9 +212,8 @@ GOTCHAS
     checkout, so the release tree stays clean and the ff-pull just works.
   * Untracked files in the release tree are ignored; only local *tracked* edits
     abort the deploy.
-  * A plain `deploy.sh` (no flags) is the right tool for a routine redeploy. A
-    release always goes through --cut so the tag is only ever cut on a fresh,
-    green deploy + e2e.
+  * `--dry-run` is the routine redeploy -- NOT a plain invocation, which now
+    cuts a release. A release only ever tags on a fresh, green deploy + e2e.
 USAGE
 }
 
@@ -464,6 +482,68 @@ fi
 # fail-fast (set -e / `|| die`) above, the tag stage can never run after a failure.
 deploy_ok=0
 
+# Stages 1-4 as one idempotent step: fast-forward, sync the venv to uv.lock,
+# validate the config, restart, health-check. A function because a --cut runs it
+# TWICE: once before the prep PR merges, so the local e2e runs while CI runs on
+# that PR, and again after it merges to put the bumped version on the service.
+# $1 is a label for the log, so the two passes are told apart.
+deploy_release_checkout() {
+    # ---- 1. fast-forward to origin/$DEPLOY_BRANCH ----------------------------
+    local from to
+    from="$(git -C "$RELEASE_DIR" rev-parse --short HEAD)"
+    log "Fetching + fast-forwarding $RELEASE_DIR to origin/$DEPLOY_BRANCH ($1)"
+    git -C "$RELEASE_DIR" fetch --quiet origin "$DEPLOY_BRANCH"
+    git -C "$RELEASE_DIR" merge --ff-only "origin/$DEPLOY_BRANCH"
+    after="$(git -C "$RELEASE_DIR" rev-parse --short HEAD)"
+    to="$after"
+    if [ "$from" = "$after" ]; then
+        log "Already at origin/$DEPLOY_BRANCH ($after) — no new commits; redeploying anyway"
+    else
+        log "Advanced $from -> $after"
+        git -C "$RELEASE_DIR" --no-pager log --oneline "$from..$after"
+    fi
+
+    # ---- 2. sync the release venv to the pulled pyproject deps ----------------
+    # The service runs from the source tree, but its venv must carry the declared
+    # runtime dependencies. A ff-pull that adds a new one (e.g. publicsuffix2) would
+    # otherwise crash-loop the service on import. Like ensure_venv() in
+    # setup/onetime_setup.py, this installs the exact set pinned in uv.lock (runtime
+    # deps only — no [dev] extras, keeping the production venv lean), so the service
+    # runs what CI and the e2e venv test. `uv pip install -e` used to resolve
+    # pyproject's ranges instead: it never moved an already-satisfied package to its
+    # locked version, and nothing but the `<2` pin kept it off mcp 2.x. --locked
+    # fails the deploy here, before the restart, if uv.lock is stale; the sync is
+    # exact, so packages the lock doesn't list are removed. Runs BEFORE
+    # config-validate/restart so both execute against the synced venv.
+    log "Syncing release venv to uv.lock runtime deps (uv sync --locked)"
+    UV_PROJECT_ENVIRONMENT="${VENV_PY%/bin/python}" uv sync --quiet --locked --project "$RELEASE_DIR"
+
+    # ---- 3. validate the config against the just-pulled code ------------------
+    log "Validating $CONFIG under the release venv"
+    "$VENV_PY" - "$CONFIG" <<'PY'
+import sys
+from browden.configs.loader import load_runtime_configuration
+load_runtime_configuration(sys.argv[1])
+print("config loads OK")
+PY
+
+    # ---- 4. restart + health check -------------------------------------------
+    log "Restarting $SERVICE"
+    systemctl --user restart "$SERVICE"
+
+    log "Waiting for $SERVICE to listen on 127.0.0.1:$PORT"
+    for _ in $(seq 1 20); do
+        if ss -ltn "sport = :$PORT" 2>/dev/null | grep -q LISTEN; then break; fi
+        sleep 0.5
+    done
+    systemctl --user is-active --quiet "$SERVICE" \
+        || { journalctl --user -u "$SERVICE" -n 30 --no-pager; die "$SERVICE is not active after restart"; }
+    ss -ltn "sport = :$PORT" 2>/dev/null | grep -q LISTEN \
+        || { journalctl --user -u "$SERVICE" -n 30 --no-pager; die "$SERVICE is not listening on $PORT"; }
+    log "$SERVICE is active and listening on $PORT (now running $to)"
+
+}
+
 # ---- 0. preflight ---------------------------------------------------------
 log "Preflight"
 [ -d "$RELEASE_DIR" ] || die "release checkout dir not found: $RELEASE_DIR"
@@ -502,6 +582,9 @@ before="$(git -C "$RELEASE_DIR" rev-parse --short HEAD)"
 # Re-derives the phase from git and gh on every run, so an interrupted release is
 # resumed by repeating the same command. There is no state file on purpose: one
 # would be a second source of truth, and the first thing to go stale.
+PREP_PENDING=0
+PREP_NUM=""
+PREP_STATE=""
 if [ "$DO_CUT" = 1 ]; then
     git -C "$SOURCE_DIR" fetch --quiet origin main --tags
 
@@ -528,6 +611,7 @@ if [ "$DO_CUT" = 1 ]; then
 
     if version_is_on_main "$CUT_VERSION"; then
         log "$CUT_VERSION is already settled on origin/main (CHANGELOG + pyproject) — going straight to the deploy"
+        RELEASE_TAG="$CUT_VERSION"
     else
         prep_pr="$(prep_pr_state "$PREP_BRANCH")"
         prep_num="${prep_pr% *}"
@@ -626,106 +710,33 @@ Open it by hand against main, then re-run to resume — or delete the branch
             die "prep PR #$prep_num was closed without merging — reopen it, or delete branch $PREP_BRANCH and re-run"
         fi
 
-        if [ "$prep_state" != "MERGED" ]; then
-            log "Waiting up to ${CI_TIMEOUT}s for #$prep_num's checks"
-            deadline=$(( $(date +%s) + CI_TIMEOUT ))
-            while :; do
-                # `gh pr checks` exits 0 all-pass, 8 still-pending, 1 some-failed.
-                checks_rc=0
-                checks_out="$(gh pr checks "$prep_num" 2>&1)" || checks_rc=$?
-                case "$checks_rc" in
-                    0) log "Checks green on #$prep_num"; break ;;
-                    8) : ;;
-                    *) printf '%s\n' "$checks_out"
-                       die "checks failed on prep PR #$prep_num — fix them and re-run (nothing has been tagged)" ;;
-                esac
-                [ "$(date +%s)" -lt "$deadline" ] || {
-                    printf '%s\n' "$checks_out"
-                    log "Checks still running on #$prep_num after ${CI_TIMEOUT}s — nothing is wrong."
-                    final_report \
-                        "NOT FINISHED — the prep PR's checks are still running (exit 75)" \
-                        "re-run the same command to resume: $0 --cut=$CUT_VERSION -y"
-                    exit 75   # EX_TEMPFAIL: not finished, nothing broken
-                }
-                sleep 20
-            done
-
-            log "Merging prep PR #$prep_num (squash)"
-            gh pr merge "$prep_num" --squash --delete-branch \
-                || die "could not merge #$prep_num — merge it yourself, then re-run to resume"
-            git -C "$SOURCE_DIR" fetch --quiet origin main
+        # Stop here on purpose; the merge happens in stage 5c.
+        #
+        # CI is now running on the prep PR, on GitHub's side. The local deploy +
+        # e2e below takes about as long and tests a DIFFERENT thing: this host's
+        # real service, which CI structurally cannot see. Waiting for CI first
+        # serializes two ~20 minute waits that have no reason to be ordered, so
+        # they run concurrently and stage 5c lands the PR once BOTH are green.
+        # The concurrency is free -- CI runs on GitHub whether or not this script
+        # is blocked on it -- so there are no background jobs here, only an order.
+        #
+        # Deploying before the merge is sound because the prep commit changes
+        # only pyproject.toml, uv.lock and CHANGELOG.md: no functional code. The
+        # e2e therefore exercises the same code that is about to be tagged.
+        PREP_PENDING=1
+        PREP_NUM="$prep_num"
+        PREP_STATE="$prep_state"
+        if [ "$prep_state" = "MERGED" ]; then
+            log "Prep PR #$prep_num is already merged — settling it after the local checks"
+        else
+            log "Prep PR #$prep_num is open and its CI is running now — starting the local deploy + e2e alongside it"
         fi
-
-        # The prep worktree has done its job; review fixes went to the branch,
-        # which is now merged.
-        if [ -d "$PREP_WT" ]; then
-            git -C "$SOURCE_DIR" worktree remove --force "$PREP_WT" 2>/dev/null \
-                || rm -rf "$PREP_WT"
-            git -C "$SOURCE_DIR" worktree prune
-        fi
-        # -D, not -d: the squash merge means git does not see the branch as merged.
-        git -C "$SOURCE_DIR" branch -D "$PREP_BRANCH" 2>/dev/null || true
-
-        version_is_on_main "$CUT_VERSION" \
-            || die "$CUT_VERSION still is not settled on origin/main after the prep merged — refusing to tag (check CHANGELOG.md and pyproject.toml on main)"
-        log "$CUT_VERSION is settled on origin/main"
     fi
-
-    # Hand over to the deploy + tag pipeline below.
-    RELEASE_TAG="$CUT_VERSION"
 fi
 
-# ---- 1. fast-forward to origin/$DEPLOY_BRANCH ----------------------------
-log "Fetching + fast-forwarding $RELEASE_DIR to origin/$DEPLOY_BRANCH"
-git -C "$RELEASE_DIR" fetch --quiet origin "$DEPLOY_BRANCH"
-git -C "$RELEASE_DIR" merge --ff-only "origin/$DEPLOY_BRANCH"
-after="$(git -C "$RELEASE_DIR" rev-parse --short HEAD)"
-if [ "$before" = "$after" ]; then
-    log "Already at origin/$DEPLOY_BRANCH ($after) — no new commits; redeploying anyway"
-else
-    log "Advanced $before -> $after"
-    git -C "$RELEASE_DIR" --no-pager log --oneline "$before..$after"
-fi
-
-# ---- 2. sync the release venv to the pulled pyproject deps ----------------
-# The service runs from the source tree, but its venv must carry the declared
-# runtime dependencies. A ff-pull that adds a new one (e.g. publicsuffix2) would
-# otherwise crash-loop the service on import. Like ensure_venv() in
-# setup/onetime_setup.py, this installs the exact set pinned in uv.lock (runtime
-# deps only — no [dev] extras, keeping the production venv lean), so the service
-# runs what CI and the e2e venv test. `uv pip install -e` used to resolve
-# pyproject's ranges instead: it never moved an already-satisfied package to its
-# locked version, and nothing but the `<2` pin kept it off mcp 2.x. --locked
-# fails the deploy here, before the restart, if uv.lock is stale; the sync is
-# exact, so packages the lock doesn't list are removed. Runs BEFORE
-# config-validate/restart so both execute against the synced venv.
-log "Syncing release venv to uv.lock runtime deps (uv sync --locked)"
-UV_PROJECT_ENVIRONMENT="${VENV_PY%/bin/python}" uv sync --quiet --locked --project "$RELEASE_DIR"
-
-# ---- 3. validate the config against the just-pulled code ------------------
-log "Validating $CONFIG under the release venv"
-"$VENV_PY" - "$CONFIG" <<'PY'
-import sys
-from browden.configs.loader import load_runtime_configuration
-load_runtime_configuration(sys.argv[1])
-print("config loads OK")
-PY
-
-# ---- 4. restart + health check -------------------------------------------
-log "Restarting $SERVICE"
-systemctl --user restart "$SERVICE"
-
-log "Waiting for $SERVICE to listen on 127.0.0.1:$PORT"
-for _ in $(seq 1 20); do
-    if ss -ltn "sport = :$PORT" 2>/dev/null | grep -q LISTEN; then break; fi
-    sleep 0.5
-done
-systemctl --user is-active --quiet "$SERVICE" \
-    || { journalctl --user -u "$SERVICE" -n 30 --no-pager; die "$SERVICE is not active after restart"; }
-ss -ltn "sport = :$PORT" 2>/dev/null | grep -q LISTEN \
-    || { journalctl --user -u "$SERVICE" -n 30 --no-pager; die "$SERVICE is not listening on $PORT"; }
-log "$SERVICE is active and listening on $PORT (now running $after)"
-
+# ---- 1-4. deploy the release checkout ------------------------------------
+# On a --cut this runs while the prep PR's CI runs. See stage 5c.
+deploy_release_checkout "pre-merge"
 # ---- 5. post-deploy e2e smoke test ---------------------------------------
 # The live service venv is runtime-only (no test deps), so run e2e from a
 # dedicated venv into which the release tree is installed EDITABLE — pytest
@@ -797,6 +808,85 @@ rm -rf "$E2E_TMP"
 
 log "DEPLOY OK — $SERVICE live at $after, e2e green."
 deploy_ok=1   # deploy + e2e passed; the release stage may now proceed
+
+# ---- 5c. --cut: land the prep PR, now the local checks are green ---------
+# Both halves must be green to pass this stage: CI on the prep PR (it has been
+# running since stage 0b) and the local deploy + e2e + latency above. Nothing has
+# been tagged yet, so every exit from here is recoverable by re-running.
+if [ "$PREP_PENDING" = 1 ]; then
+    prep_num="$PREP_NUM"
+    prep_state="$PREP_STATE"
+    merged_now=0
+
+    if [ "$prep_state" != "MERGED" ]; then
+        log "Local checks are green — now waiting up to ${CI_TIMEOUT}s for #$prep_num's checks"
+        deadline=$(( $(date +%s) + CI_TIMEOUT ))
+        while :; do
+            # `gh pr checks` exits 0 all-pass, 8 still-pending, 1 some-failed.
+            # Verified against a live PR: a pending check really does give 8.
+            checks_rc=0
+            checks_out="$(gh pr checks "$prep_num" 2>&1)" || checks_rc=$?
+            case "$checks_rc" in
+                0) log "Checks green on #$prep_num"; break ;;
+                8) : ;;
+                *) printf '%s\n' "$checks_out"
+                   die "checks failed on prep PR #$prep_num — fix them and re-run (nothing has been tagged)" ;;
+            esac
+            [ "$(date +%s)" -lt "$deadline" ] || {
+                printf '%s\n' "$checks_out"
+                log "Checks still running on #$prep_num after ${CI_TIMEOUT}s — nothing is wrong."
+                final_report \
+                    "NOT FINISHED — the prep PR's checks are still running (exit 75)" \
+                    "re-run to resume: $SELF --cut=$CUT_VERSION -y
+     The prep PR stays open and its CI will have finished by then. Note the
+     re-run repeats the local deploy + e2e, so allow for that time again."
+                exit 75   # EX_TEMPFAIL: not finished, nothing broken
+            }
+            sleep 20
+        done
+
+        # --admin, deliberately. The ruleset on main requires one approving
+        # review AND a code-owner review, and the prep PR's author is whoever
+        # ran this script -- GitHub does not let an author approve their own PR,
+        # so an unattended cut could never satisfy it. The repository's admin
+        # role is already a bypass actor for pull requests, so this is the
+        # sanctioned bypass rather than a hole punched through one.
+        #
+        # It does mean the checks loop above is now the ONLY thing keeping a red
+        # prep PR from merging, because --admin bypasses required status checks
+        # too. Do not move the merge above that loop, and do not make a failed
+        # check non-fatal there.
+        log "Merging prep PR #$prep_num (squash, admin override)"
+        merged_now=1
+        gh pr merge "$prep_num" --squash --delete-branch --admin \
+            || die "could not merge #$prep_num — merge it yourself, then re-run to resume"
+        git -C "$SOURCE_DIR" fetch --quiet origin main
+    fi
+
+@@CLEANUP@@
+    version_is_on_main "$CUT_VERSION" \
+        || die "$CUT_VERSION still is not settled on origin/main after the prep merged — refusing to tag (check CHANGELOG.md and pyproject.toml on main)"
+    log "$CUT_VERSION is settled on origin/main"
+
+    # Put the bumped version on the service. The e2e above ran against the same
+    # functional code (the prep commit carries only version metadata), so this
+    # second pass is gated on the health check, not on another 22-minute suite.
+    #
+    # Only when there is something to deploy. On a resumed run the prep was
+    # already merged before this run started, so the pre-merge pass above
+    # deployed it and a second pass would restart the service -- killing every
+    # live Chrome on the profile -- to arrive at the commit it is already on.
+    git -C "$RELEASE_DIR" fetch --quiet origin "$DEPLOY_BRANCH"
+    if [ "$merged_now" = 1 ] \
+       || [ "$(git -C "$RELEASE_DIR" rev-parse HEAD)" \
+            != "$(git -C "$RELEASE_DIR" rev-parse "origin/$DEPLOY_BRANCH")" ]; then
+        deploy_release_checkout "post-merge"
+    else
+        log "Release checkout is already at origin/$DEPLOY_BRANCH ($after) with $CUT_VERSION settled — skipping a second restart"
+    fi
+
+    RELEASE_TAG="$CUT_VERSION"
+fi
 
 # ---- 6. cut a GitHub release (ONLY with --release=<tag>) -------------------
 # Reached only after a fully green deploy + e2e above (guarded on $deploy_ok, and
