@@ -7,6 +7,29 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Security
+- **`upload_file` now pins the file's contents, not just its path.** The gate
+  checked a file's location, type and size and then handed ChromeDriver the
+  **path**; `send_keys` only *sets* an `<input type=file>`'s file list, so Chrome
+  opened that name and read the bytes later, when the page submitted the form,
+  re-resolving it from scratch. In that window a party who could write inside an
+  `allowed_upload_locations` directory could append to the file and ship more
+  than `max_upload_bytes`, or replace it with a symlink to anywhere on disk,
+  which Chrome would follow out of the allowed location. The admitted file is now
+  opened with `O_NOFOLLOW`, judged by `fstat` on that very fd, and copied into a
+  private 0700 directory; the browser is handed the copy, and the copy is bounded
+  again as it is read, so a file growing between the check and the copy is
+  refused rather than shipped. Checking harder alone could not have closed this —
+  an `fstat` describes the inode that was there *then*, while Chrome follows the
+  name *later*. Both routes needed write access inside a directory the operator
+  allowed, and such a party could equally place the file it wanted there and
+  upload it within policy, so the boundary is unchanged ("nothing outside the
+  allowed locations"); what changes is that the cap and that boundary now hold
+  against a racing writer as well as against honest mistakes. The page still sees
+  the original filename, and the tool still reports the caller's own path. On
+  Windows there is no `O_NOFOLLOW`, so that half degrades to the pre-resolve
+  check; the copy, and therefore the size guarantee, works everywhere.
+
 ### Fixed
 - **Closing a tab that is already gone reports it gone, even when one window is
   left.** `close_tab` asked "is this the last window?" before establishing that

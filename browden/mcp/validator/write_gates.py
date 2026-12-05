@@ -15,6 +15,9 @@ The tool does not run these itself. It binds them into a :class:`WriteGate`
 session, which runs it inside the same driver-lock hold that performs the action
 — see docs/design/gate-atomicity.md for why.
 """
+import errno
+import os
+import stat
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -25,6 +28,7 @@ from .access_rule_set import BrowdenAccessRuleSet
 from .allowlist import PageRule
 from .errors import ValidationError
 from .read_gates import validate_url
+from . import upload_staging
 from .intent import (
     accept_matches,
     classify_anchor_target,
@@ -270,13 +274,17 @@ def resolve_upload_path(file_path: str) -> Path:
 
 def validate_upload_path(allowed_upload_locations: "tuple[Path, ...]", file_path: str,
                          *, max_upload_bytes: int) -> Path:
-    """Gate 4 for ``upload-file``; returns the resolved path. See :func:`_admit_upload_file`."""
+    """Gate 4 for ``upload-file``; returns the **staged copy's** path.
+
+    Not the caller's file: see :func:`_admit_upload_file`. The copy carries the
+    same basename and the same bytes, and it is what the browser is handed.
+    """
     return _admit_upload_file(allowed_upload_locations, file_path,
                               max_upload_bytes=max_upload_bytes)[0]
 
 
 def _admit_upload_file(allowed_upload_locations: "tuple[Path, ...]", file_path: str,
-                       *, max_upload_bytes: int) -> "tuple[Path, int]":
+                       *, max_upload_bytes: int) -> "tuple[Path, int, Path]":
     """Gate 4 for ``upload-file``: the file must be a real file in an allowed location.
 
     The gate with no analogue in the other write actions, and the reason this is
@@ -300,19 +308,29 @@ def _admit_upload_file(allowed_upload_locations: "tuple[Path, ...]", file_path: 
     ``allow_all``, which grants authority over *pages* and says nothing about the
     filesystem.
 
-    Returns the resolved path and its size as judged. The path is what the
-    browser is then handed — see
-    :class:`AdmittedFile` for why it must be this one and not a second resolve of
-    the caller's spelling. What that does *not* close: the filesystem can still
-    change between this check and the moment the driver reads the path, so a
-    party who can write inside an allowed location can still swap what sits
-    there. That party could equally well just copy the file it wants into the
-    location and upload it within policy, so the boundary this gate draws is
-    "nothing outside the allowed locations", not "nothing an attacker chose".
-    The same holds for the size cap: it is the size *at this check*, so such a
-    party could grow the file before the browser reads it. The cap bounds
-    honest mistakes and an agent with no write access to the location, not a
-    writer of it.
+    Once admitted, the file's **contents are captured**, not just its path: it is
+    opened refusing a symlinked final component, checked by ``fstat`` on that very
+    fd, and copied into a private browden-owned directory, and the browser is
+    handed the copy (see :mod:`upload_staging`). Returns
+    ``(staged copy, size as judged, the caller's resolved file)``.
+
+    That closes what carrying only a path could not. Chrome reads the bytes when
+    the page submits the form, long after this gate, and it re-resolves the name
+    from scratch — so a party able to write inside an allowed location could
+    previously append past ``max_upload_bytes``, or replace the file with a
+    symlink pointing anywhere on disk. Checking harder here would not have helped:
+    an ``fstat`` describes the inode that was there *then*, while Chrome follows
+    the name *later*. Sending bytes browden has already captured is what makes
+    this verdict cover what is actually transmitted.
+
+    Both of those need write access inside an allowed location, and such a party
+    could equally copy the file it wants into that location and upload it within
+    policy — so this does not move the boundary the gate draws ("nothing outside
+    the allowed locations"). It makes the cap and that boundary hold against a
+    racing writer as well as against honest mistakes.
+
+    The copy is also bounded independently during the read, so a file that grows
+    between the ``fstat`` and the copy is refused rather than quietly shipped.
     """
     # Selenium hands the path to the driver as keystrokes and splits it on "\n",
     # so a path containing one names TWO files and a `multiple` input would take
@@ -336,15 +354,41 @@ def _admit_upload_file(allowed_upload_locations: "tuple[Path, ...]", file_path: 
         raise ValidationError(
             f"{str(resolved)!r} is outside every allowed upload location "
             f"({', '.join(str(r) for r in allowed_upload_locations)}) — refusing to upload")
+    # Open it, then judge the fd — not the name a second time. O_NOFOLLOW refuses
+    # a final component that has become a symlink since the resolve above, and
+    # every check from here on describes the inode actually opened.
     try:
-        if not resolved.is_file():
+        fd = upload_staging.open_for_upload(resolved)
+    except OSError as e:
+        if e.errno in (errno.ELOOP, errno.EMLINK):
+            raise ValidationError(
+                f"{str(resolved)!r} is a symbolic link — refusing to upload "
+                f"(it was a regular file when its location was checked)") from None
+        if e.errno in (errno.ENOENT, errno.ENOTDIR):
+            # The ordinary "you named a file that isn't there" case. Kept as its
+            # own message rather than an errno dump, since it is what an operator
+            # or agent hits by mistake far more often than any of the above.
+            raise ValidationError(
+                f"{str(resolved)!r} is not an existing regular file — refusing to upload"
+            ) from None
+        raise ValidationError(f"cannot read {str(resolved)!r}: {e}") from None
+    try:
+        try:
+            st = os.fstat(fd)
+        except OSError as e:
+            raise ValidationError(f"cannot read {str(resolved)!r}: {e}") from None
+        if not stat.S_ISREG(st.st_mode):
             raise ValidationError(
                 f"{str(resolved)!r} is not an existing regular file — refusing to upload")
-        size = resolved.stat().st_size
-    except OSError as e:
-        raise ValidationError(f"cannot read {str(resolved)!r}: {e}") from None
-    _check_upload_size(resolved, size, max_upload_bytes)
-    return resolved, size
+        size = st.st_size
+        _check_upload_size(resolved, size, max_upload_bytes)
+        try:
+            staged = upload_staging.stage(fd, resolved.name, max_upload_bytes)
+        except upload_staging.StagingError as e:
+            raise ValidationError(str(e)) from None
+    finally:
+        os.close(fd)
+    return staged, size, resolved
 
 
 def _check_upload_size(resolved: Path, size: int, max_upload_bytes: int) -> None:
@@ -492,28 +536,53 @@ class AdmittedFile:
     """The one file this request's upload gate admitted.
 
     Written by the gate's page check and read by the action it guards, so the
-    path that was *judged* is the path the browser is *handed*. The action
+    bytes that were *judged* are the bytes the browser is *handed*. The action
     deliberately cannot resolve the caller's spelling for itself: resolving twice
     means the second resolve can land somewhere the first never saw if a symlink
     or a directory inside an allowed location is replaced in between — and that
     result would reach the browser unchecked. One resolve, carried.
 
+    ``path`` is browden's own private copy of the admitted file, not the file the
+    agent named (:attr:`origin`). Carrying a path alone was not enough: Chrome
+    opens it when the page submits the form, re-resolving the name from scratch
+    long after this gate ran, so the contents could be swapped or grown in
+    between. See :mod:`upload_staging`.
+
     Per request, like the gate that owns it; it is never shared or reused.
     """
 
-    __slots__ = ("_path", "size")
+    __slots__ = ("_path", "_origin", "size")
 
     def __init__(self) -> None:
         self._path: "Path | None" = None
+        self._origin: "Path | None" = None
         self.size = 0
 
-    def admit(self, path: Path, size: int) -> None:
+    def admit(self, path: Path, size: int, origin: "Path | None" = None) -> None:
+        """Record the path the browser gets, its judged size, and the caller's file.
+
+        ``origin`` is the file the agent named, once resolved — kept apart from
+        ``path`` because ``path`` is browden's private copy of it (see
+        :mod:`upload_staging`), whose name is a temp directory nobody asked
+        about. Refusal messages and the tool's result report ``origin``; only the
+        browser sees ``path``. It defaults to ``path`` for the test helpers that
+        admit a file directly without staging one.
+        """
         self._path = path
+        self._origin = origin if origin is not None else path
         self.size = size
 
     @property
+    def origin(self) -> Path:
+        """The caller's own file, for messages and reporting. Never sent anywhere."""
+        if self._origin is None:
+            raise ValidationError(
+                "no file was admitted by the upload gate — refusing to upload")
+        return self._origin
+
+    @property
     def path(self) -> Path:
-        """The admitted path. Raises if the gate's page check never ran."""
+        """The admitted path — browden's staged copy. Raises if the page check never ran."""
         if self._path is None:
             # Unreachable while GatedPage gates before it acts; fail closed
             # rather than trust that, because what follows is a filesystem read.
@@ -661,10 +730,22 @@ def upload_file_gate(access_rules: BrowdenAccessRuleSet, file_path: str) -> Uplo
                                            max_upload_bytes=access_rules.upload_cap(page_rules)))
 
     def check_element(url: str, css_selector: str, found: dict) -> None:
-        control.hidden, admitting = _admit_upload_target(access_rules, url, css_selector, found)
-        # Now the rules that admit THIS control are known: the file must fit the
-        # cap one of them grants (its max_bytes, else max_upload_bytes).
-        _check_upload_size(admitted.path, admitted.size, access_rules.upload_cap(admitting))
+        # check_page has already staged a private copy of the file. This check can
+        # still refuse — the rule admitting *this* control may cap smaller than the
+        # page-wide maximum staged against — so the copy is discarded on the way
+        # out, leaving nothing behind for an upload that never happened. Nothing
+        # has been handed to the browser at this point; once it has, the copy is
+        # the age reap's business, because Chrome has not read it yet.
+        try:
+            control.hidden, admitting = _admit_upload_target(
+                access_rules, url, css_selector, found)
+            # Now the rules that admit THIS control are known: the file must fit
+            # the cap one of them grants (its max_bytes, else max_upload_bytes).
+            _check_upload_size(admitted.origin, admitted.size,
+                               access_rules.upload_cap(admitting))
+        except BaseException:
+            upload_staging.discard(admitted.path)
+            raise
 
     return UploadFileGate(check_page=check_page, check_element=check_element,
                           admitted=admitted, control=control)

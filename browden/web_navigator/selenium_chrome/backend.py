@@ -1239,8 +1239,15 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             "title": drv.title,
         }
 
-    def upload_file_target(self, ref, file_path: str, *, hidden: bool = False) -> dict:
+    def upload_file_target(self, ref, file_path: str, *, hidden: bool = False,
+                           report_path: "str | None" = None) -> dict:
         """Hand ``file_path`` to the file input ``ref``.
+
+        ``report_path`` is what the result echoes back, when it differs from what
+        the browser is given. The gate hands over a private copy of the admitted
+        file rather than the file itself (see ``validator.upload_staging``), and
+        the caller should hear about their own path, not browden's staging
+        directory. Defaults to ``file_path``.
 
         ``send_keys(path)`` on an ``<input type=file>`` is Selenium's documented
         upload mechanism: it sets the input's file list directly and fires the
@@ -1271,7 +1278,7 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         el.send_keys(file_path)
         return {
             "uploaded": True,
-            "file_path": file_path,
+            "file_path": report_path if report_path is not None else file_path,
             "url": drv.current_url,
             "title": drv.title,
         }

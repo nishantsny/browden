@@ -265,7 +265,8 @@ class WebNavigatorBackend(ABC):
         """
 
     @abstractmethod
-    def upload_file_target(self, ref, file_path: str, *, hidden: bool = False) -> dict:
+    def upload_file_target(self, ref, file_path: str, *, hidden: bool = False,
+                           report_path: "str | None" = None) -> dict:
         """Set the file input ``ref`` (from :meth:`target_snapshot`) to ``file_path``.
 
         Like :meth:`click_target`. ``file_path`` is an absolute path to a regular

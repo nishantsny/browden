@@ -265,11 +265,18 @@ class GatedPage:
         nothing would have checked where it landed. Same discipline as the
         element: act on precisely what was judged — including whether it was
         admitted as a hidden input, which the gate's element check records.
+
+        The path handed to the backend is browden's private copy of the admitted
+        file (see ``validator.upload_staging``), which is what makes the gate's
+        verdict cover the bytes Chrome later reads. ``report_path`` is the file
+        the agent actually named, so the result echoes that rather than a temp
+        directory nobody asked about.
         """
         return self._write(
             css_selector, gate,
             lambda ref: self._backend.upload_file_target(
-                ref, str(gate.admitted.path), hidden=gate.control.hidden),
+                ref, str(gate.admitted.path), hidden=gate.control.hidden,
+                report_path=str(gate.admitted.origin)),
             f"upload_file: set {css_selector!r} on tab {self._id}",
             survey="input[type=file]")
 

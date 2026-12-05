@@ -485,17 +485,30 @@ a substitute for — the third:
    `allow_all` profile. It is deliberately not per-host — it bounds what may
    leave the machine at all, independently of where it is going. A path is
    expanded and fully resolved before it is compared, so neither `../` nor a
-   symlink planted inside one reaches outside it. The resolved path is what the
-   browser is handed, so the path that was checked is the path that is sent. The
-   file's *contents* are not pinned: whoever can write inside an allowed location
-   can still change the file between the check and the browser reading it.
+   symlink planted inside one reaches outside it. The admitted file's **contents
+   are then copied** into a private, browden-owned directory and the browser is
+   handed that copy, so what was checked is what is sent — bytes included, not
+   just the path. That matters because the browser opens the file when the page
+   submits the form, re-resolving the name from scratch long after the check:
+   without the copy, whoever can write inside an allowed location could append to
+   the file past the size cap, or replace it with a symlink the browser would
+   follow out of the location entirely. The copy is read with the cap enforced a
+   second time, so a file that grows mid-copy is refused rather than shipped.
+   (Both of those need write access inside a location you allowed, and such a
+   party could equally put the file it wants there and upload it within policy —
+   so the boundary this draws is "nothing outside the allowed locations", not
+   "nothing an attacker chose".) The copy cannot be deleted when the call
+   returns, since the browser has not read it yet; copies live in a 0700
+   directory and are removed when the process exits, or an hour after they were
+   made, whichever comes first.
    The file must also fit a size cap: the top-level `max_upload_bytes` (1 MiB when
    absent), or, for a control an `upload-file` rule with its own `max_bytes`
    admits, that rule's cap — the way to let one page take a video without raising
    the cap everywhere. Rules are additive, so when several admit the same control
    the largest cap wins (`max_bytes` raises the cap; it cannot tighten a control
-   a broader rule also admits). The size is read when the upload is checked, so
-   it is a sanity bound, not a guarantee against a writer of the location:
+   a broader rule also admits). The size is read when the upload is checked and
+   enforced again while the copy is made, so it now bounds the bytes that are
+   actually sent:
 
    ```yaml
    max_upload_bytes: 1048576        # optional; the default shown
