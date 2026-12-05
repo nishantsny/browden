@@ -325,22 +325,10 @@ async def test_the_browser_keeps_reading_after_the_original_file_is_deleted(
     assert await _reread(session, backend, page["id"]) == "lunch.txt:LUNCH-RECEIPT"
 
 
-@pytest.mark.asyncio
-async def test_rewriting_the_original_after_admission_does_not_change_what_was_sent(
-        new_backend, tmp_path, receipt):
-    """The racing-writer case, end to end: the gate's verdict covers these bytes.
-
-    A party who can write inside an allowed location used to be able to swap the
-    contents between the gate and Chrome's read. Now the swap lands on a file
-    nobody is going to open.
-    """
-    backend = new_backend(tmp_path / "profile")
-    session = BrowserSessionManager(backend, namespace="e2e", start_reaper=False)
-    page = await _page(session, REREAD_DATA_URL)
-
-    gate = _real_gate(receipt.parent, receipt)
-    await session.upload_file("#bill_file_expense", id=page["id"], gate=gate)
-
-    receipt.write_text("SWAPPED-AFTER-THE-GATE")
-
-    assert await _reread(session, backend, page["id"]) == "lunch.txt:LUNCH-RECEIPT"
+# There is deliberately no e2e for "rewrite the original after admission": Chrome
+# caches the blob it has already read, so the page returns the pre-swap bytes
+# whether or not browden staged a copy — the test passed on the old sources too,
+# which makes it evidence of nothing. That property is pinned where it is
+# observable, in
+# test/unit/mcp/validator/test_upload_staging.py::test_the_admitted_bytes_are_captured_not_merely_referenced,
+# which does fail without the fix.
