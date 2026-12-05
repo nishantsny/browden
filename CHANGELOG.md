@@ -20,7 +20,11 @@ All notable changes to browden are documented here. The format follows
   refused too, instead of being passed through to pytest as paths. Every run
   opens with the mode it is in and the other commands available, and ends with a
   block saying what happened and what to do next, including on the "checks still
-  running, re-run to resume" exit.
+  running, re-run to resume" exit. Those menus name the command as it was
+  actually invoked, since the file in the repo is `release_new_version.sh` and
+  `deploy.sh` is only the installed symlink's name — a hardcoded `deploy.sh`
+  printed examples for a command that does not exist when the checked-in copy is
+  run directly.
 
 ### Fixed
 - **`deploy.sh --cut` could not create a prep PR at all: it reported the checks
