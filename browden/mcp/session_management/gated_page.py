@@ -28,7 +28,12 @@ What each method gates (docs/design/gate-atomicity.md):
 """
 from ...common.logger import logger
 from ...dom import query, serialize
-from ...web_navigator.interface import FrameFocusError, InvalidSelectorError, TabNotFoundError
+from ...web_navigator.interface import (
+    FrameFocusError,
+    InvalidSelectorError,
+    PageLoadTimeoutError,
+    TabNotFoundError,
+)
 from ...web_navigator.soup_cache import SoupCache
 from ..validator.errors import ValidationError
 from ..validator.read_gates import FrameGate, ReadGate
@@ -89,9 +94,31 @@ class GatedPage:
                              f"tab reset to about:blank",
                     "id": self._id, "url": landed}
 
+    def _timed_out(self, e: PageLoadTimeoutError) -> dict:
+        """The envelope for a navigation that ran out of time on an allowed page.
+
+        An error, because the agent asked for a loaded page and did not get one —
+        but one carrying the tab's real url and title, since the document is
+        usually there and readable, and the next read will say for certain.
+        ``pending`` is passed through so the operator can see *what* is hanging
+        without going to the server log.
+        """
+        envelope = {"error": str(e), "id": self._id, "url": e.tab.url,
+                    "title": e.tab.title, "load_timed_out": True}
+        if e.pending:
+            envelope["pending"] = list(e.pending)
+        return envelope
+
     def _reload(self, gate: ReadGate):
         """Reload, then gate the landing before anything is fetched; raise ``_Bounced`` if off-list."""
-        tab = self._backend.reload()
+        try:
+            tab = self._backend.reload()
+        except PageLoadTimeoutError as e:
+            # As in navigate: gate where it actually is before reporting, and let
+            # an off-list landing outrank the timeout.
+            logger.warning(f"Reload of tab {self._id} did not finish: {e}")
+            self._cache.invalidate(self._handle)
+            raise _Bounced(self._bounce(gate, e.tab.url) or self._timed_out(e)) from None
         bounced = self._bounce(gate, tab.url)
         if bounced is not None:
             raise _Bounced(bounced)
@@ -183,7 +210,19 @@ class GatedPage:
         landing is re-checked, and an off-list one is bounced before any other
         request can see the tab there.
         """
-        tab = self._backend.navigate(url)
+        try:
+            tab = self._backend.navigate(url)
+        except PageLoadTimeoutError as e:
+            # The navigation ran out of time, but the tab is sitting on whatever
+            # it reached — possibly a redirect target this gate has never seen.
+            # So the landing is gated and the stale snapshot dropped exactly as a
+            # completed navigation does, and only then is the timeout reported. A
+            # bounce wins: being off-allowlist is the more serious answer, and
+            # saying "it timed out" while leaving the tab parked off-list is the
+            # bug this ordering exists to prevent.
+            logger.warning(f"Navigation of tab {self._id} to {url!r} did not finish: {e}")
+            self._cache.invalidate(self._handle)
+            return self._bounce(gate, e.tab.url) or self._timed_out(e)
         logger.info(f"Navigated tab {self._id} to {url!r}")
         self._cache.invalidate(self._handle)
         bounced = self._bounce(gate, tab.url)

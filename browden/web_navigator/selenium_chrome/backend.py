@@ -24,12 +24,14 @@ from ...dependencies.selenium import (
     NoSuchElementException,
     NoSuchWindowException,
     StaleElementReferenceException,
+    TimeoutException,
     WebDriverWait,
     webdriver,
 )
 from ..interface import (
     FrameFocusError,
     InvalidSelectorError,
+    PageLoadTimeoutError,
     PageSnapshot,
     TabNotFoundError,
     TargetSnapshot,
@@ -182,6 +184,50 @@ _PASSWORD_STORE_CACHE: list[str] | None = None
 
 SINGLETON_FILES = ("SingletonLock", "SingletonCookie", "SingletonSocket")
 TITLE_WAIT_SECONDS = 3
+# How long a navigation or reload may take before it is abandoned, when the
+# caller gives no bound. Spelled here rather than imported from the config layer
+# because web_navigator does not depend on it (the same reason _software_webgl is
+# a plain default); the config default lives in
+# runtime_configuration.DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS and the two are pinned
+# equal by a test.
+#
+# A bound at all is the point. Chromedriver's own default is the W3C one, 300s,
+# and browden holds the session's driver lock for the whole navigation — so one
+# page with a subresource that never arrives made every other request on that
+# profile fail with "browser session busy" for five minutes, and the MCP client
+# gave up long before chromedriver said anything. See docs/design/page-load-timeout.md.
+DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS = 15
+
+# What was still outstanding when the bound expired, read AFTER the fact — which
+# is the whole difficulty. Chromedriver answers an expired bound by aborting the
+# load, and the abort *completes* the document: document.readyState becomes
+# "complete", the hung <img> reports complete=true, and nothing is "in flight"
+# any more. Reading the obvious things therefore says the page is fine.
+#
+# Two fields survive the abort and are what this asks for instead (measured, see
+# docs/design/page-load-timeout.md):
+#   * the navigation entry's loadEventEnd / domContentLoadedEventEnd stay 0 when
+#     those events never fired, so they, not readyState, say what happened;
+#   * an aborted request keeps a resource entry with responseStart == 0 — the
+#     response headers never arrived — while responseEnd is set to the abort.
+#     A request that genuinely completed always has responseStart > 0.
+# Capped and deduplicated: this goes in an error message.
+_INCOMPLETE_LOAD_JS = """
+    let pending = [], loadEnd = 0, domEnd = 0;
+    try {
+        const nav = performance.getEntriesByType('navigation')[0];
+        if (nav) { loadEnd = nav.loadEventEnd || 0; domEnd = nav.domContentLoadedEventEnd || 0; }
+    } catch (e) { /* Navigation Timing unavailable */ }
+    try {
+        const seen = new Set();
+        for (const r of performance.getEntriesByType('resource')) {
+            // No response headers ever arrived: still waiting, or aborted waiting.
+            if (!r.responseStart && !seen.has(r.name)) { seen.add(r.name); pending.push(r.name); }
+        }
+    } catch (e) { /* Resource Timing unavailable */ }
+    return [document.readyState || '', pending.slice(0, 5), loadEnd, domEnd];
+"""
+
 # How often to re-check for the title inside that wait (see _wait_for_title).
 TITLE_POLL_SECONDS = 0.05
 # Cold Chrome starts can take several seconds; under concurrent launches (many
@@ -521,13 +567,23 @@ class SeleniumChromeBackend(WebNavigatorBackend):
     server's composite ``<profile>-<handle>`` id (see ``WebNavigatorBackend``).
     """
 
-    def __init__(self, profile_dir):
+    def __init__(self, profile_dir, page_load_timeout=None):
         # profile_dir is required and immutable: it binds this backend to one
         # Chrome --user-data-dir (the caller resolves the shared default path;
         # the backend never falls back to a module default). Exposed read-only
         # via get_profile_dir().
         if not profile_dir:
             raise ValueError("profile_dir is required")
+        # A getter, not a value, so an infra.page_load_timeout_seconds edit
+        # reaches a session that is already running — unlike a launch-time
+        # setting, this one is a W3C timeout the driver accepts at any point.
+        self._page_load_timeout = (
+            page_load_timeout if page_load_timeout is not None
+            else (lambda: DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS))
+        # The bound currently in force on the attached driver, so _drv only pays
+        # the round trip when it has actually changed (or a new driver needs it).
+        # Cleared by _teardown with the driver it describes.
+        self._timeout_in_force: "float | None" = None
         self._driver = None
         self._chrome_proc = None
         self._profile_dir = Path(profile_dir).expanduser()
@@ -657,6 +713,9 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             self._driver = None
         _terminate(self._chrome_proc)
         self._chrome_proc = None
+        # The bound described that driver's session, not this backend's wish, so
+        # the next driver is told again rather than assumed to have inherited it.
+        self._timeout_in_force = None
         # The incognito context lived inside that Chrome, so it is gone too —
         # and its id must not be reused against the next launch's port.
         self._devtools_port = None
@@ -721,7 +780,98 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             except Exception:
                 self._teardown()
                 raise
+        self._enforce_page_load_timeout()
         return self._driver
+
+    def _enforce_page_load_timeout(self) -> None:
+        """Put the configured navigation bound in force, if it is not already.
+
+        Asserted on every driver hand-out rather than once at launch, so a
+        hot-reloaded ``infra.page_load_timeout_seconds`` reaches a session that is
+        already running. Costs one W3C round trip only when the value changed.
+
+        Best-effort: a driver that refuses the call keeps whatever bound it had,
+        and the navigation that follows is left to fail on its own terms. Raising
+        here would turn "we could not tighten the timeout" into "you cannot use
+        the browser", which is strictly worse than the 300s default this exists
+        to replace.
+        """
+        try:
+            wanted = float(self._page_load_timeout())
+        except (TypeError, ValueError):
+            wanted = float(DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS)
+        if wanted == self._timeout_in_force:
+            return
+        try:
+            self._driver.set_page_load_timeout(wanted)
+        except Exception as e:
+            logger.warning(f"Could not set the page load timeout to {wanted}s: {e}")
+            return
+        self._timeout_in_force = wanted
+
+    def _incomplete_load(self, drv, action: str, where: str) -> PageLoadTimeoutError:
+        """Describe a navigation that ran out of time, as an error worth reading.
+
+        Read *after* the bound expired, which is the only moment the answer is
+        interesting: the document is normally parsed and usable by now and only
+        the load event is missing, so the readyState and the outstanding
+        subresources are what tell the operator that — rather than a bare
+        timeout, which is what this replaces.
+
+        Every probe is wrapped: the browser has just failed to finish a
+        navigation, so anything here may fail too, and a diagnosis that raises
+        would replace a useful error with a useless one.
+        """
+        ready, pending, load_end, dom_end = "", (), 0, 0
+        try:
+            ready, raw, load_end, dom_end = drv.execute_script(_INCOMPLETE_LOAD_JS)
+            pending = tuple(str(p) for p in (raw or []))
+        except Exception as e:
+            logger.warning(f"Could not read why the load did not finish: {e}")
+        try:
+            tab = self._tabinfo(drv, selected=True)
+        except Exception:
+            # No window to describe. Nothing above can gate a landing it cannot
+            # see, so say where we were asked to go and let the caller decide.
+            tab = TabInfo(handle="", url=where, title="", selected=True,
+                          profile_dir=str(self._profile_dir))
+
+        bound = self._timeout_in_force or DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS
+        # Judge by the timing entries, NOT by readyState: aborting the load
+        # completes the document, so by now readyState reads "complete" on a page
+        # whose load event never fired. loadEventEnd/domContentLoadedEventEnd
+        # stay 0 for events that never happened, and survive the abort.
+        if not dom_end:
+            detail = ("the document never finished parsing, so it is probably "
+                      "not worth reading")
+        elif not load_end:
+            detail = (f"the document parsed and its title is {tab.title!r}, but the "
+                      f"load event had not fired")
+        else:
+            # Both events fired inside the bound; something after them held it
+            # open. Describe rather than guess.
+            detail = (f"the document and its load event both completed, but the "
+                      f"navigation did not return (readyState {ready!r})")
+        # Name what was outstanding AND that it is now dead: enforcing the bound
+        # means chromedriver aborts the load (Page.stopLoading), so those requests
+        # were cancelled and never resume. Saying only "still waiting on" would
+        # invite the caller to wait, which cannot work.
+        outstanding = (" Cancelled when the bound expired: " + ", ".join(pending) + "."
+                       if pending else
+                       " Nothing is identifiably outstanding, so the cause is not"
+                       " a subresource browden can name.")
+        # The document and its scripts are untouched by the abort — timers still
+        # fire and fetches they start now still succeed — so a page that fills
+        # itself in will have more to read shortly. Measured; see the design doc.
+        usable = (" The tab is left on the page and its scripts keep running, so a"
+                  " read may still work, and a page that loads its own content will"
+                  " have more of it shortly."
+                  if dom_end else "")
+        return PageLoadTimeoutError(
+            f"{action} {where!r} did not finish within {bound:g}s: {detail}.{outstanding}"
+            f"{usable} Navigate again to retry what was cancelled, or raise "
+            f"infra.page_load_timeout_seconds to wait longer.",
+            tab=tab, ready_state=ready, pending=pending)
 
     def _tabinfo(self, drv, *, selected: bool) -> TabInfo:
         """Snapshot the driver's *currently focused* window as a TabInfo.
@@ -961,6 +1111,12 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             drv.get(url)
         except NoSuchWindowException:
             raise TabNotFoundError("there is no active tab to navigate") from None
+        except TimeoutException:
+            # The bound expired. Not fatal and not a dead tab: the document is
+            # usually parsed and only the load event is missing, so hand the
+            # caller where it landed along with why — it still has a landing to
+            # gate, and the agent still has a page it may be able to read.
+            raise self._incomplete_load(drv, "navigating to", url) from None
         _wait_for_title(drv)
         return self._tabinfo(drv, selected=True)
 
@@ -1031,9 +1187,23 @@ class SeleniumChromeBackend(WebNavigatorBackend):
     def reload(self) -> TabInfo:
         drv = self._drv()
         self._reset_frames(drv)  # a reload re-fetches the top document — frame focus is gone
-        drv.refresh()
+        # The URL before the refresh: a reload that times out has no new URL to
+        # name, and reading current_url from a driver mid-navigation is the one
+        # thing here that can block again.
+        was = self._safe_current_url(drv)
+        try:
+            drv.refresh()
+        except TimeoutException:
+            raise self._incomplete_load(drv, "reloading", was) from None
         _wait_for_title(drv)
         return self._tabinfo(drv, selected=True)
+
+    @staticmethod
+    def _safe_current_url(drv) -> str:
+        try:
+            return drv.current_url
+        except Exception:
+            return "(the current page)"
 
     def _reset_frames(self, drv) -> None:
         """Drop the focused tab's frame path and return the driver to the top document."""

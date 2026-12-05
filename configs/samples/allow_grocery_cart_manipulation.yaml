@@ -123,3 +123,14 @@ infra:
   # relaunches every running Chrome once the edit is picked up (within one
   # ~10s reload interval) and closes that profile's tabs with it.
   software_webgl: false
+  # How long (seconds) a navigate or force_reload_tab may take before browden
+  # gives up on it. Chrome's own default is the W3C one, 300s, and the driver
+  # lock is held for the whole navigation — so one page with a subresource that
+  # never arrives used to make every other request on that profile fail with
+  # "browser session busy" for five minutes. A page whose load event never fires
+  # is ordinary: one dead tracking pixel or hung ad iframe is enough, and the
+  # document itself is usually parsed and readable long before. On expiry the
+  # tool returns an error naming the title, the readyState and the subresources
+  # still outstanding, the tab is left on the page (its landing re-gated), and a
+  # read may still work. Raise it for a genuinely slow page on a slow link.
+  page_load_timeout_seconds: 15

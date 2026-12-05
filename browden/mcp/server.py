@@ -208,8 +208,18 @@ def _access_rules_for(session) -> BrowdenAccessRuleSet:
 
 
 def _backend_for(profile_dir: str | None) -> SeleniumChromeBackend:
-    """Build a backend bound to the resolved profile path (empty; no Chrome yet)."""
-    return SeleniumChromeBackend(profile_dir=_resolve_profile_dir(profile_dir))
+    """Build a backend bound to the resolved profile path (empty; no Chrome yet).
+
+    ``page_load_timeout`` is a getter for the same reason the session layer's
+    knobs are: the backend asserts it on every driver hand-out, so an
+    ``infra.page_load_timeout_seconds`` edit reaches a session already running.
+    It does not go through the session store like ``software_webgl``, which is a
+    launch-time Chrome flag needing a relaunch to change; this is a W3C timeout
+    the live driver accepts at any point.
+    """
+    return SeleniumChromeBackend(
+        profile_dir=_resolve_profile_dir(profile_dir),
+        page_load_timeout=lambda: _refresher.runtime_configuration.page_load_timeout_seconds)
 
 
 def _tool(fn: Callable[..., Awaitable[dict]]) -> Callable[..., Awaitable[dict]]:

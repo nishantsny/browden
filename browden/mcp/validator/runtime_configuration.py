@@ -31,6 +31,18 @@ DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE = True
 # for the whole process, not a per-profile key: a host either has a usable GPU or
 # it does not, which is a fact about the machine rather than about one profile.
 DEFAULT_SOFTWARE_WEBGL = False
+# How long a navigation or reload may take before browden abandons it. Chrome's
+# own default is the W3C one, 300s, and the driver lock is held for the whole
+# navigation — so a single page with a subresource that never arrives made every
+# other request on the profile fail with "browser session busy" for five minutes.
+# 15s is past a slow page on a slow link and well short of looking hung. It is
+# also chosen against what the bound actually costs: expiring ABORTS the pending
+# requests rather than pausing them, so a bound set too high spends the whole
+# wait holding the session's driver lock, while one set too low kills a load that
+# would have finished. The backend spells the same number as its own fallback (it
+# does not depend on this layer); a test pins the two equal.
+# See docs/design/page-load-timeout.md.
+DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS = 15
 
 
 class BrowdenRuntimeConfiguration:
@@ -41,7 +53,7 @@ class BrowdenRuntimeConfiguration:
 
     * ``infra`` — ``max_browser_sessions`` / ``max_tabs_per_session`` /
       ``reap_interval_seconds`` / ``auto_restart_on_chrome_update`` /
-      ``software_webgl``. Process-wide resource caps, housekeeping and browser
+      ``software_webgl`` / ``page_load_timeout_seconds``. Process-wide resource caps, housekeeping and browser
       launch settings, read by the session layer; they gate no access decision and belong to no single request.
     * everything else — ``denylist``, ``read``, and the write actions: the rules
       that decide whether a given request may act. They are parsed into a
@@ -88,6 +100,7 @@ class BrowdenRuntimeConfiguration:
         self.reap_interval_seconds = DEFAULT_REAP_INTERVAL_SECONDS
         self.auto_restart_on_chrome_update = DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE
         self.software_webgl = DEFAULT_SOFTWARE_WEBGL
+        self.page_load_timeout_seconds = DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS
         infra = sections.get("infra")
         if isinstance(infra, dict):
             self.max_browser_sessions = int(
@@ -100,6 +113,8 @@ class BrowdenRuntimeConfiguration:
                 infra.get("auto_restart_on_chrome_update", DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE))
             self.software_webgl = bool(
                 infra.get("software_webgl", DEFAULT_SOFTWARE_WEBGL))
+            self.page_load_timeout_seconds = int(
+                infra.get("page_load_timeout_seconds", DEFAULT_PAGE_LOAD_TIMEOUT_SECONDS))
         self._access_rules = BrowdenAccessRuleSet(sections, tranco_path)
         # Each profile's rules sit on top of the global set (base=), keyed by the
         # canonical profile path the session layer keys its Chrome sessions by.
