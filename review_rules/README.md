@@ -69,5 +69,5 @@ anything longer than a rule and its evidence belongs in `docs/design/` instead.
 | [`assert-browdens-behaviour-not-the-fixtures`](./assert-browdens-behaviour-not-the-fixtures/rule.md) | Assertions must be able to fail from a browden change |
 | [`no-unconditional-sleeps`](./no-unconditional-sleeps/rule.md) | Tighten the interval and poll to a deadline; never sleep a fixed wait |
 | [`offline-and-deterministic-tests`](./offline-and-deterministic-tests/rule.md) | No test reaches the real network |
-| [`parametrize-near-twin-tests`](./parametrize-near-twin-tests/rule.md) | Tests differing only in a value are one parametrized test |
+| [`parametrize-near-twin-tests`](./parametrize-near-twin-tests/rule.md) | Extend an existing e2e test when it can carry the case; twins differing only in a value are one parametrized test |
 | [`fake-only-external-boundaries`](./fake-only-external-boundaries/rule.md) | Fake the driver, network and clock — never private methods or module state |

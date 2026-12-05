@@ -74,6 +74,11 @@ All notable changes to browden are documented here. The format follows
   often enough to be worth writing down once, each as a folder with the rule and
   the concrete failure it prevents, a good and a bad example from this repo, and
   the globs it applies to. A reviewer reads them once at the start of a review.
+  `parametrize-near-twin-tests` also asks the forward question: before adding
+  an e2e test, name the existing test that could not carry the case, since a
+  new e2e test costs a Chrome launch on every future deploy — with the
+  counter-pressure stated, because pytest stops at the first failed assertion,
+  so an over-extended test hides its own later claims.
 - **`DEVELOPMENT_GUIDE.md`** — the branch-to-merge loop, which test layer a
   change belongs in, the review-rules pass, and the worktree lifecycle (one per
   change, deleted when its PR merges, so a checkout stops accumulating them).
