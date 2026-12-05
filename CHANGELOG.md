@@ -24,6 +24,19 @@ All notable changes to browden are documented here. The format follows
   keep-list was dropped. See
   [ADR](./docs/e2e-test-reconciliation-and-review-rules.md).
 
+- **The deletions were verified by mutation testing rather than by name
+  matching.** The original check confirmed a unit test with a matching name
+  existed; it did not show that test would fail if the behaviour broke. 80
+  mutations (77 behavioural + 3 inert controls) were applied to `browden/`, one
+  per removed claim, running only the named twin each time. 69 named twins
+  failed as required, 5 behaviours were caught by a different unit test than the
+  review had named, and **one genuine coverage hole** turned up: replacing
+  `SoupCache.invalidate`'s `pop(handle)` with `clear()` passed all 1357 unit
+  tests, because every test in `test_soup_cache.py` used a single handle. Fixed
+  by adding `test_invalidate_drops_only_the_named_tabs_entry`, with the mutation
+  re-run afterwards to confirm it catches it. Full protocol and results table in
+  `docs/e2e-test-reconciliation-and-review-rules.md`.
+
 ### Fixed
 - **Five security-gate assertions could pass while the behaviour was broken.**
   Tests asserting a refusal as `"cross-origin" not in msg` or
