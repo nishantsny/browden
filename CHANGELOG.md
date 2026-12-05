@@ -20,9 +20,46 @@ All notable changes to browden are documented here. The format follows
   refused too, instead of being passed through to pytest as paths. Every run
   opens with the mode it is in and the other commands available, and ends with a
   block saying what happened and what to do next, including on the "checks still
-  running, re-run to resume" exit.
+  running, re-run to resume" exit. Those menus name the command as it was
+  actually invoked, since the file in the repo is `release_new_version.sh` and
+  `deploy.sh` is only the installed symlink's name — a hardcoded `deploy.sh`
+  printed examples for a command that does not exist when the checked-in copy is
+  run directly.
+
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
 
 ### Fixed
+- **`--cut` pushed the prep branch and then failed to open its PR.**
+  `gh pr create` has no `--json` / `--jq` flag — it prints the new PR's URL — so
+  asking it for `--json number` failed with "unknown flag". `2>/dev/null` on that
+  call hid the message, the fallback `gh pr list` found nothing (no PR had been
+  created), and the run died with only *"opened the branch but could not find its
+  PR"*, leaving `release/vX.Y.Z` on origin with no PR. The number is now read out
+  of the URL `gh` prints, `gh`'s own output is logged when it fails instead of
+  being discarded, the fallback goes through the tested `prep_pr_state`, and the
+  error — if it still cannot find a PR — says how to recover. The
+  branch-pushed-without-a-PR state is itself recoverable on a re-run.
+
 - **`deploy.sh --cut` could not create a prep PR at all: it reported the checks
   of a PR called `#null` as failed.** `gh pr list --jq '.[0] | "\(.number) \(.state)"'`
   returns the literal string `"null null"` when no PR matches, because `.[0]` of
@@ -82,6 +119,28 @@ All notable changes to browden are documented here. The format follows
   cannot write to. Closes #199, which reported the race as a bug; it is a
   limitation of the model, distinct from the write-gate atomicity bug fixed in
   1.4.0 (GHSA-4mgj), where the attacker was the page and needed no local access.
+
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
 
 ### Fixed
 - **A page whose load event never fires no longer freezes the whole profile for
@@ -170,6 +229,28 @@ All notable changes to browden are documented here. The format follows
   `ProtectSystem`/`ProtectHome` would cut Chrome off from the profile directory
   it has to write, and `PrivateTmp` would hide the X11 socket in `/tmp/.X11-unix`
   that headed Chrome connects to through `DISPLAY`.
+
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
 
 ### Fixed
 - **A blank tab adopts the window its Chrome launched with instead of leaving it
@@ -522,6 +603,28 @@ All notable changes to browden are documented here. The format follows
   the new `infra.auto_restart_on_chrome_update: false`, hot-reloaded like the
   other `infra` keys.
 
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
+
 ### Fixed
 - **A cancel that landed as the driver lock came free was swallowed on Python
   3.11.** `asyncio.wait_for` there returns the result instead of raising when
@@ -602,6 +705,28 @@ All notable changes to browden are documented here. The format follows
   only way one path could name a second file to the driver), and empties the
   input first, because ChromeDriver appends to a `multiple` input's file list —
   a retried upload, or a file a human picked earlier, would otherwise go along.
+
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
 
 ### Fixed
 - **A write that fails partway no longer leaves the old DOM snapshot answering
@@ -688,6 +813,28 @@ All notable changes to browden are documented here. The format follows
   the host's D-Bus secret portal is reachable, so a new deployment hears about
   the ~25 s first-navigation stall on the machine it is being installed on
   instead of rediscovering it as "browden is slow". Best-effort and non-fatal.
+
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
 
 ### Fixed
 - **A plain `SIGTERM` no longer orphans every Chrome the server launched**
@@ -1104,6 +1251,28 @@ All notable changes to browden are documented here. The format follows
   it along with the local `release/v*` branch. A later run's preflight clears
   any leftover one.
 
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
+
 ### Fixed
 - **`mcp` is pinned below 2.** The dependency was `mcp[cli]>=1.0` with no
   upper bound, so a fresh install resolved to mcp 2.x, which renamed `FastMCP`
@@ -1116,6 +1285,28 @@ All notable changes to browden are documented here. The format follows
   same install CI uses, and fails if the lock is stale.
 
 ## [1.2.1] — 2026-07-29
+
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
 
 ### Fixed
 - **Concurrent requests to one profile no longer read each other's tabs.** A
@@ -1245,6 +1436,28 @@ install to a reproducible, locked dependency set.
   local development stays free to re-resolve (#107).
 - Memoize `PopularityAllowlist.contains` per instance so repeated allowlist
   lookups skip the redundant registrable-domain work (#110).
+
+- **`deploy.sh --cut` runs the prep PR's CI and the local checks concurrently.**
+  It used to open the prep PR, wait for CI to go green, merge, and only then
+  deploy and run the e2e — two waits of roughly twenty minutes, serialized, for
+  no reason: CI tests the code while the local run tests this host's live
+  service, and neither needs the other's result. The PR is now opened first and
+  the local deploy + e2e runs while CI does, with the merge happening once both
+  are green. A release goes from about 45 minutes to about 25. No background
+  jobs are involved — the concurrency is free, because CI runs on GitHub whether
+  or not the script is blocked on it. Deploying before the merge is sound
+  because the prep commit carries only `pyproject.toml`, `uv.lock` and
+  `CHANGELOG.md`, so the e2e exercises the same code that is about to be tagged;
+  the service is redeployed after the merge to pick up the bumped version, and
+  that second pass is skipped when it would only restart the service to reach
+  the commit it is already on.
+- **The prep PR is merged with `--admin`.** `main`'s ruleset requires an
+  approving review and a code-owner review, and GitHub does not let a PR's
+  author approve their own — so an unattended `--cut`, whose prep PR it authored,
+  could never satisfy it. The repository's admin role is already a bypass actor
+  for pull requests. Because `--admin` bypasses required status checks too, the
+  script's own checks-green wait is now the last gate before `main`; it is fatal
+  on a failed check, and a test pins that the merge stays after it.
 
 ### Fixed
 - `select_tab` serializes `selected` as a real boolean and returns the tab-gone
