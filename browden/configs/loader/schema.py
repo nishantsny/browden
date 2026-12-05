@@ -309,7 +309,7 @@ def _check_infra(rules, source: str) -> None:
                 raise ConfigError(f"{source}: infra.{name} must be a boolean, got {value!r}")
             continue
         if name not in {"max_browser_sessions", "max_tabs_per_session",
-                        "reap_interval_seconds"}:
+                        "reap_interval_seconds", "page_load_timeout_seconds"}:
             raise ConfigError(f"{source}: unknown infra key {name}")
         if not isinstance(value, int) or isinstance(value, bool) or value <= 0:
             raise ConfigError(f"{source}: infra.{name} must be a positive integer, got {value}")

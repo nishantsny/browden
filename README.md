@@ -210,7 +210,7 @@ verbatim; it is globally unique and routes itself to the right profile (multiple
 
 An incognito tab is asked for in a window of its own, so it does not sit indistinguishably beside the profile's credentialed tabs. **Do not read the window's appearance as the authority on isolation either way**: Chrome's dark incognito chrome and badge belong to windows it opened as incognito itself, and whether it styles a window holding an off-the-record context created over DevTools is not something browden can promise. `list_tabs` reports `incognito` per tab, and that is the answer to trust.
 | `select_tab` | Focus a tab by `id` |
-| `navigate` | Point a tab at a URL (gated by the read allowlist) |
+| `navigate` | Point a tab at a URL (gated by the read allowlist), bounded by `infra.page_load_timeout_seconds` |
 | `close_tab` | Close a tab by `id` |
 | `get_element_by_id` | `document.getElementById`, server-side |
 | `get_elements_by_class_name` | `document.getElementsByClassName`, server-side |
@@ -673,6 +673,21 @@ Key points of the flow:
   profile closes with it, along with logins held only in session cookies. Turn
   it off with `infra.auto_restart_on_chrome_update: false`. Not on Windows,
   where Chrome's `--version` prints nothing.
+- **Navigation is bounded.** `navigate` and `force_reload_tab` return when the
+  page's **load event** fires — every subresource in, not merely the document
+  parsed. A page whose load event never fires is ordinary (one dead tracking
+  pixel, one hung ad iframe), and since the driver lock is held for the whole
+  navigation, an unbounded wait froze every other request on that profile with
+  `browser session busy`. So the wait is capped by
+  `infra.page_load_timeout_seconds` (**30 s** by default; Chrome's own default is
+  the W3C 300 s). The cap is re-read on every driver hand-out, so an edit reaches
+  a session already running. On expiry the tool returns an error naming the page
+  title, the document's `readyState` and the subresources still outstanding, with
+  `load_timed_out: true` — and the tab is left **on** the page, with its landing
+  re-gated and its cached snapshot dropped exactly as a completed navigation
+  does, so a read may well still work and an off-allowlist landing is still
+  bounced. Raise it for a genuinely slow page on a slow link. See
+  [`docs/design/page-load-timeout.md`](docs/design/page-load-timeout.md).
 - **The backend** is the only code that imports a browser library. It launches
   Chrome *itself* — a plain `google-chrome --user-data-dir=… --remote-debugging-
   port=…` subprocess — and *attaches* Selenium over the DevTools port. It

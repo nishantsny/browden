@@ -25,7 +25,9 @@ def pytest_configure(config):
 def new_backend():
     """Factory for e2e Chrome backends with guaranteed, centralized teardown.
 
-    Returns a callable ``make(profile_dir) -> SeleniumChromeBackend``. Every
+    Returns a callable ``make(profile_dir, **kwargs) -> SeleniumChromeBackend``;
+    ``kwargs`` go straight to the constructor, so a test can set the navigation
+    bound (``page_load_timeout=lambda: 3``) instead of waiting out the default. Every
     backend it hands out is registered and torn down via ``backend.shutdown()``
     after the test — on pass, on failure, and even if a later setup step raises
     once the backend has been made. ``shutdown()`` (not ``driver.quit()``) is
@@ -37,8 +39,8 @@ def new_backend():
 
     made = []
 
-    def make(profile_dir):
-        backend = SeleniumChromeBackend(profile_dir=str(profile_dir))
+    def make(profile_dir, **kwargs):
+        backend = SeleniumChromeBackend(profile_dir=str(profile_dir), **kwargs)
         made.append(backend)
         return backend
 

@@ -54,6 +54,31 @@ All notable changes to browden are documented here. The format follows
   1.4.0 (GHSA-4mgj), where the attacker was the page and needed no local access.
 
 ### Fixed
+- **A page whose load event never fires no longer freezes the whole profile for
+  five minutes.** browden set no page load timeout at all, so chromedriver's W3C
+  default of 300 s applied — and the session's driver lock is held for the whole
+  navigation, so one dead tracking pixel or hung ad iframe made *every* other
+  request on that profile fail with `browser session busy` until it expired. The
+  MCP client gave up long before that, and when the 300 s did run out, Selenium's
+  `TimeoutException` surfaced as an unmapped driver error, so nothing anywhere
+  said the load event was the problem. `navigate` and `force_reload_tab` are now
+  bounded by **`infra.page_load_timeout_seconds` (default 30)**, re-read on every
+  driver hand-out so an edit reaches a session already running. On expiry the tool
+  returns an error naming the page title, whether the document parsed, and what
+  the page was still waiting on, with `load_timed_out: true` and the tab left on
+  the page —
+  the document is usually parsed and readable, so a read may still work. The
+  landing is re-gated and the cached snapshot dropped on that path exactly as on a
+  completed navigation, so a navigation that both timed out *and* redirected
+  off-allowlist is still bounced to `about:blank` rather than merely reported.
+  The diagnosis is read from the navigation entry's `loadEventEnd` and from
+  resource entries whose `responseStart` is 0, not from `document.readyState`:
+  chromedriver answers an expired bound by aborting the load, and the abort
+  *completes* the document, so `readyState` reads `complete` and the hung
+  resource reports itself finished. Issue #180 asked for an `eager` page load
+  strategy instead; why the wait is bounded rather than shortened is in
+  [`docs/design/page-load-timeout.md`](docs/design/page-load-timeout.md).
+
 - **Closing a tab that is already gone reports it gone, even when one window is
   left.** `close_tab` asked "is this the last window?" before establishing that
   the tab still existed, so a handle a human had just closed in Chrome came back

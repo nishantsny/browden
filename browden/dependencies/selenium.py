@@ -6,6 +6,7 @@ from selenium.common.exceptions import (
     NoSuchElementException,
     NoSuchWindowException,
     StaleElementReferenceException,
+    TimeoutException,
 )
 from selenium.webdriver.chrome.options import Options as ChromeOptions
 from selenium.webdriver.common.action_chains import ActionChains
@@ -25,4 +26,5 @@ __all__ = [
     "InvalidElementStateException",
     "JavascriptException",
     "StaleElementReferenceException",
+    "TimeoutException",
 ]

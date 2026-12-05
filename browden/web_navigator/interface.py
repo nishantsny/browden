@@ -20,6 +20,34 @@ class InvalidSelectorError(ValueError):
     """The browser rejected a CSS selector (``querySelectorAll`` threw)."""
 
 
+class PageLoadTimeoutError(RuntimeError):
+    """A navigation or reload did not finish inside the configured bound.
+
+    Backend-agnostic, like :class:`TabNotFoundError`: implementations translate
+    their driver's equivalent (Selenium's ``TimeoutException``) into this.
+
+    Almost always means the document is parsed and usable but its **load event
+    never fired** — one subresource (a dead tracking pixel, a hung ad iframe) is
+    still outstanding and may never arrive. So the tab is *not* broken, and this
+    is deliberately not a :class:`TabNotFoundError`: ``tab`` is where it actually
+    landed, and the caller may read it.
+
+    Carries what the diagnosis needs, because "it hung" on its own is not
+    actionable: ``ready_state`` distinguishes a document that finished parsing
+    (``"interactive"``) from one that never got that far (``"loading"``), and
+    ``pending`` names the subresources still in flight when the bound expired.
+    Both are best-effort — a browser that will not answer leaves them empty
+    rather than turning a timeout into a second failure.
+    """
+
+    def __init__(self, message: str, *, tab: TabInfo, ready_state: str = "",
+                 pending: "tuple[str, ...]" = ()):
+        super().__init__(message)
+        self.tab = tab
+        self.ready_state = ready_state
+        self.pending = pending
+
+
 @dataclass(frozen=True)
 class PageSnapshot:
     """The focused document's URL and HTML, read together in ONE script.
