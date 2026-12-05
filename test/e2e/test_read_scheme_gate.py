@@ -136,43 +136,15 @@ def _allowlist_refused(msg: str) -> bool:
     return "not on allowlist" in msg  # "URL not on allowlist: <host><path>"
 
 
-# Opens every host over https, but names no host explicitly -> the scheme gate
-# must still refuse non-https everywhere.
-_WILDCARD_HTTPS = {"read": {"enabled": True, "tranco": {"enabled": False},
-                            "website_overrides": {"*": [".*"]}}}
+def _landed(msg: str, url: str) -> bool:
+    """The navigate envelope reports the URL it actually landed on.
 
+    The positive form of "was not refused": a refusal, a dead tab or a DNS
+    failure all produce a message without the landed URL, so this cannot pass
+    on an unrelated failure the way ``not _scheme_refused(msg)`` could.
+    """
+    return url.lower() in msg
 
-# ===========================================================================
-# https-only by default
-# ===========================================================================
-
-@pytest.mark.asyncio
-async def test_wildcard_https_does_not_reopen_nonhttps_schemes(make_server):
-    harness = make_server(_WILDCARD_HTTPS)
-    from mcp.client.sse import sse_client
-    from mcp import ClientSession
-
-    async with sse_client(harness.url) as streams:
-        async with ClientSession(*streams) as mcp:
-            await mcp.initialize()
-            handle = await _new_tab_id(mcp)
-
-            # Non-https schemes are refused even under a blanket "*": [".*"].
-            assert _scheme_refused(await _nav_msg(mcp, "file:///etc/passwd", handle))
-            assert _scheme_refused(await _nav_msg(mcp, "http://plain-http-xyz.test/", handle))
-            assert _scheme_refused(await _nav_msg(mcp, "ftp://files-xyz.test/x", handle))
-
-            # An https target is NOT scheme-refused: the wildcard admits the host,
-            # so the request reaches Chrome and fails on DNS instead (a navigation
-            # outcome, not a gate refusal) — which is all we assert.
-            msg = await _nav_msg(mcp, "https://made-up-host-xyz-987.test/", handle)
-            assert not _scheme_refused(msg)
-            assert not _allowlist_refused(msg)
-
-
-# ===========================================================================
-# file:// opt-in
-# ===========================================================================
 
 @pytest.mark.asyncio
 async def test_file_scheme_opt_in_allows_scoped_path_and_reads_it(make_server, tmp_path):
@@ -196,10 +168,11 @@ async def test_file_scheme_opt_in_allows_scoped_path_and_reads_it(make_server, t
             await mcp.initialize()
             handle = await _new_tab_id(mcp)
 
-            # The allowed local file loads (no scheme/allowlist refusal) ...
-            msg = await _nav_msg(mcp, f"file://{page}", handle)
-            assert not _scheme_refused(msg)
-            assert not _allowlist_refused(msg)
+            # The allowed local file really loads: the navigate envelope comes
+            # back naming the file:// URL it landed on ...
+            url = f"file://{page}"
+            msg = await _nav_msg(mcp, url, handle)
+            assert _landed(msg, url), msg
             # ... and its content actually reads back through the DOM tools.
             hdr = await mcp.call_tool("query_selector", {"css_selector": "#hdr", "id": handle})
             assert json.loads(_text(hdr))["element"]["text"] == "FILE_READ_OK"
@@ -208,25 +181,6 @@ async def test_file_scheme_opt_in_allows_scoped_path_and_reads_it(make_server, t
             # though file:// is now an accepted scheme (path-scope holds).
             assert _allowlist_refused(await _nav_msg(mcp, f"file://{secret}", handle))
 
-
-@pytest.mark.asyncio
-async def test_file_scheme_refused_without_opt_in(make_server, tmp_path):
-    page = tmp_path / "x.html"
-    page.write_text("<html></html>")
-    harness = make_server(_WILDCARD_HTTPS)  # opens https everywhere, no "" key
-    from mcp.client.sse import sse_client
-    from mcp import ClientSession
-
-    async with sse_client(harness.url) as streams:
-        async with ClientSession(*streams) as mcp:
-            await mcp.initialize()
-            handle = await _new_tab_id(mcp)
-            assert _scheme_refused(await _nav_msg(mcp, f"file://{page}", handle))
-
-
-# ===========================================================================
-# localhost dev-server (plaintext http) opt-in
-# ===========================================================================
 
 @pytest.mark.asyncio
 async def test_localhost_opt_in_allows_plaintext_dev_server_and_reads_it(
@@ -244,9 +198,9 @@ async def test_localhost_opt_in_allows_plaintext_dev_server_and_reads_it(
             handle = await _new_tab_id(mcp)
 
             # http://localhost:<port>/ is opted in -> it loads and reads back.
-            msg = await _nav_msg(mcp, f"http://localhost:{port}/", handle)
-            assert not _scheme_refused(msg)
-            assert not _allowlist_refused(msg)
+            url = f"http://localhost:{port}/"
+            msg = await _nav_msg(mcp, url, handle)
+            assert _landed(msg, url), msg
             hdr = await mcp.call_tool("query_selector", {"css_selector": "#hdr", "id": handle})
             assert json.loads(_text(hdr))["element"]["text"] == marker
 
@@ -284,20 +238,3 @@ async def test_about_blank_is_readable_and_kept_under_deny_all(make_server):
 # ===========================================================================
 # denylist vetoes even a wildcard-allowed host
 # ===========================================================================
-
-@pytest.mark.asyncio
-async def test_denylist_vetoes_wildcard_allowed_host(make_server):
-    config = {"denylist": {"blocked-xyz.test": [".*"]},
-              "read": {"enabled": True, "tranco": {"enabled": False},
-                       "website_overrides": {"*": [".*"]}}}
-    harness = make_server(config)
-    from mcp.client.sse import sse_client
-    from mcp import ClientSession
-
-    async with sse_client(harness.url) as streams:
-        async with ClientSession(*streams) as mcp:
-            await mcp.initialize()
-            handle = await _new_tab_id(mcp)
-            # https is fine scheme-wise, the wildcard would allow it, but the
-            # denylist wins -> refused.
-            assert _allowlist_refused(await _nav_msg(mcp, "https://blocked-xyz.test/", handle))

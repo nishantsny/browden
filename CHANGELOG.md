@@ -48,6 +48,88 @@ All notable changes to browden are documented here. The format follows
 ## [1.13.0] — 2026-12-05
 
 ### Changed
+- **The e2e suite was reconciled against the unit suite: 210 collected cases
+  down to 101, and 1346.57s (22:26) down to 752.44s (12:32)** — 594s saved
+  (-44%) on the same host under the same conditions. A five-way review found that ~42% of e2e cases were duplicates
+  of unit tests or needed no browser at all — a gate decision is a pure function
+  of `(rules, url, node)`, and much of the decision table was being re-run
+  through real Chrome on every push. Coverage moved *down* a layer rather than
+  away: every one of the 54 unit twins the review named was verified to exist
+  before anything was deleted, and the facts that genuinely had no twin (the
+  backend's own `require_displayed` check, `allow_all` not relaxing same-origin
+  frame entry, and the per-sample config schema check) got unit tests written
+  first. Eight files were deleted; `test_fetch_tranco_pipeline.py` moved to
+  `test/unit/setup/`, since it fakes `urlopen` and never touched Chrome, a
+  server or the network. No item on the "only real Chrome can establish this"
+  keep-list was dropped. See
+  [ADR](./docs/e2e-test-reconciliation-and-review-rules.md).
+
+- **The deletions were verified by mutation testing rather than by name
+  matching.** The original check confirmed a unit test with a matching name
+  existed; it did not show that test would fail if the behaviour broke. 80
+  mutations (77 behavioural + 3 inert controls) were applied to `browden/`, one
+  per removed claim, running only the named twin each time. 69 named twins
+  failed as required, 5 behaviours were caught by a different unit test than the
+  review had named, and **one genuine coverage hole** turned up: replacing
+  `SoupCache.invalidate`'s `pop(handle)` with `clear()` passed all 1357 unit
+  tests, because every test in `test_soup_cache.py` used a single handle. Fixed
+  by adding `test_invalidate_drops_only_the_named_tabs_entry`, with the mutation
+  re-run afterwards to confirm it catches it. Full protocol and results table in
+  `docs/e2e-test-reconciliation-and-review-rules.md`.
+
+### Fixed
+- **Five security-gate assertions could pass while the behaviour was broken.**
+  Tests asserting a refusal as `"cross-origin" not in msg` or
+  `assert not await _navigate_refused(...)` are satisfied by *any* unrelated
+  failure — a renamed tool, a missing selector, a server that died at startup —
+  so the suite was reporting that a frame-origin check, a scheme check and a PSL
+  reduction held when all it had observed was that something went wrong in a
+  different way. They now assert the refusal's own phrase, or the positive
+  success outcome. One of them turned out to be testing a different gate than
+  its comment claimed: `test_frame_whose_src_is_not_readable_is_refused` is
+  refused on **scheme**, not on the allowlist, which both of its negatives had
+  hidden.
+- **`test/e2e/README.md` claimed "All tests are offline and deterministic" while
+  one test downloaded a file on every run.** `test_setup_script.py` fetched
+  `https://publicsuffix.org/list/public_suffix_list.dat` and asserted its
+  checksum, so it hard-failed with no network or during a publicsuffix.org
+  outage. Both snapshots it needs are now pre-seeded (the PSL from the installed
+  `publicsuffix2` package) and the test asserts the skip branch, so the README's
+  claim is true.
+- **The build-gating latency assert was set about 2x above the noisiest
+  measurement in the suite.** `test_navigate_latency_budget.py` runs on every PR
+  with no `continue-on-error` and no retry, and its 8.0s cold budget covered a
+  full Chrome launch — a flaky build gate rather than a latency check. The cold
+  budget is now 20s, still under the 25s stall of #182 that it exists to catch;
+  the tight 3s/2s warm and cached budgets stay hard asserts, and the timing
+  report is still always printed so gradual drift stays visible.
+- **~40s of unconditional sleeps.** `test_hot_reload.py` held an
+  `await asyncio.sleep(25)` and two `list_tabs` tests each sat through the real
+  10s config poller, because none of their fixtures set
+  `BROWDEN_RELOAD_INTERVAL` the way `test_allowlist_reload.py` already did.
+  Those tests now tighten the interval and poll to a deadline.
+
+### Added
+- **`review_rules/`** — the seven findings from the test review that recurred
+  often enough to be worth writing down once, each as a folder with the rule and
+  the concrete failure it prevents, a good and a bad example from this repo, and
+  the globs it applies to. A reviewer reads them once at the start of a review.
+  `parametrize-near-twin-tests` also asks the forward question: before adding
+  an e2e test, name the existing test that could not carry the case, since a
+  new e2e test costs a Chrome launch on every future deploy — with the
+  counter-pressure stated, because pytest stops at the first failed assertion,
+  so an over-extended test hides its own later claims.
+- **`DEVELOPMENT_GUIDE.md`** — the branch-to-merge loop, which test layer a
+  change belongs in, the review-rules pass, and the worktree lifecycle (one per
+  change, deleted when its PR merges, so a checkout stops accumulating them).
+  Linked from `README.md`.
+- **`docs/measuring-e2e-runtime.md`** — how to measure the e2e suite's wall
+  clock, the conditions a comparable figure requires, and a table of recorded
+  measurements, so a claimed saving can be re-checked rather than believed.
+- **`docs/e2e-test-reconciliation-and-review-rules.md`** — the decision record
+  for the review-rules setup and the test reconciliation.
+
+### Changed
 - **`deploy.sh` cuts a release by default, and tells you what to do next.**
   Running it with no arguments used to redeploy and stop; it now works out the
   next version, opens and merges the version-bump PR, deploys, runs the e2e and

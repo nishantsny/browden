@@ -38,15 +38,16 @@ def test_page_snapshot_returns_the_documents_url_and_html_together(backend):
 
 
 def test_target_snapshot_reports_the_full_live_count_and_the_first_tag(backend):
+    # The live match count comes from the browser, not from the soup parse: the
+    # write gates' "live has more matches than the parse" refusal rests on it.
     snap = backend.target_snapshot("p.row")
     assert (snap.count, snap.tag) == (3, "p")
     assert snap.url == backend.document_url()
     assert "three" in snap.html
 
-
-def test_target_snapshot_of_no_match_has_no_ref(backend):
-    snap = backend.target_snapshot("#nope")
-    assert (snap.count, snap.tag, snap.ref) == (0, None, None)
+    # A selector that matches nothing reports (0, None, None) from the same JS.
+    miss = backend.target_snapshot("#nope")
+    assert (miss.count, miss.tag, miss.ref) == (0, None, None)
 
 
 def test_a_selector_the_browser_rejects_raises_invalid_selector(backend):
@@ -58,11 +59,6 @@ def test_click_target_clicks_the_snapshotted_element(backend):
     result = backend.click_target(backend.target_snapshot("#go").ref)
     assert result["clicked"] is True
     assert "clicked" in backend.page_snapshot().html
-
-
-def test_a_hidden_target_is_refused(backend):
-    with pytest.raises(ValueError, match="not visible"):
-        backend.click_target(backend.target_snapshot("#hidden").ref)
 
 
 def test_an_element_that_left_the_page_is_not_acted_on(backend):

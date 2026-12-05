@@ -50,59 +50,32 @@ async def test_tab_cap_raises_when_exceeded(mcp_server_low_caps, mcp_client_sess
         assert len(_list(await client.call_tool("list_tabs", {}))) == 2
 
 
-@pytest.mark.asyncio
-async def test_tab_cap_frees_a_slot_when_a_tab_closes(mcp_server_low_caps, mcp_client_session):
-    async with mcp_client_session(mcp_server_low_caps) as client:
-        # Fill the session up to its tab cap.
-        while "error" not in (data := await _new_tab(client)):
-            pass
-        assert "tabs reached" in data["error"]  # the fill stopped at the cap
-        # Still at the cap -> opening again is refused.
-        refused = await _new_tab(client)
-        assert "tabs reached" in refused.get("error", "")
-
-        # Close one tab: the live count drops back under the cap.
-        victim = _list(await client.call_tool("list_tabs", {}))[0]["id"]
-        closed = _parse(await client.call_tool("close_tab", {"id": victim}))
-        assert closed.get("closed") == victim
-
-        # Opening is allowed again -> no exception, a fresh tab comes back.
-        reopened = await _new_tab(client)
-        assert "error" not in reopened
-        assert reopened.get("id")
-
-
 # -- browser-session cap (max_browser_sessions = 2) -------------------------
 
 @pytest.mark.asyncio
-async def test_session_cap_raises_for_a_new_profile_beyond_the_limit(
+async def test_the_session_cap_counts_distinct_profiles_not_opens(
         mcp_server_low_caps, mcp_client_session, tmp_path):
+    """Two profiles fit; a third is refused; reopening the first still works.
+
+    One server and two Chromes cover both halves of the cap: that it binds at
+    all, and that it counts *live sessions* rather than cumulative opens, so a
+    reused profile does not burn a slot.
+    """
+    a, b, c = (str(tmp_path / n) for n in ("profA", "profB", "profC"))
     async with mcp_client_session(mcp_server_low_caps) as client:
         # Two distinct profiles -> two independent Chrome sessions, both fine.
-        a = await _new_tab(client, profile_dir=str(tmp_path / "profA"))
-        b = await _new_tab(client, profile_dir=str(tmp_path / "profB"))
-        assert "error" not in a
-        assert "error" not in b
+        first = await _new_tab(client, profile_dir=a)
+        second = await _new_tab(client, profile_dir=b)
+        assert first.get("id") and second.get("id"), (first, second)
+
         # A third distinct profile is over the 2-session cap and is refused
         # before any Chrome is launched for it.
-        c = await _new_tab(client, profile_dir=str(tmp_path / "profC"))
-        assert "new browser session" in c.get("error", "")
-        assert "limit of 2 reached" in c["error"]
+        third = await _new_tab(client, profile_dir=c)
+        assert "new browser session" in third.get("error", ""), third
 
-
-@pytest.mark.asyncio
-async def test_reusing_a_profile_does_not_consume_a_session_slot(
-        mcp_server_low_caps, mcp_client_session, tmp_path):
-    async with mcp_client_session(mcp_server_low_caps) as client:
-        a, b = str(tmp_path / "profA"), str(tmp_path / "profB")
-        # Open profile A (session 1).
-        first = await _new_tab(client, profile_dir=a)
-        assert "error" not in first
-        # Ask for profile A again: it reuses session 1, so it must NOT raise the
-        # *session* cap. (It may hit A's own tab cap — a different error.)
+        # Profile A again reuses session 1 rather than asking for a third, so a
+        # real tab comes back. Asserting the tab (not the absence of a message)
+        # keeps this from passing on an unrelated failure.
         repeat = await _new_tab(client, profile_dir=a)
-        assert "new browser session" not in repeat.get("error", "")
-        # A genuinely new profile B still fits as session 2 — which proves the
-        # repeat above didn't burn a session slot.
-        second = await _new_tab(client, profile_dir=b)
-        assert "error" not in second
+        assert repeat.get("id"), repeat
+        assert repeat["id"] != first["id"]

@@ -65,29 +65,6 @@ async def test_enter_activates_focusable_row(session):
 
 
 @pytest.mark.asyncio
-async def test_arrow_key_moves_selection(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    # ArrowDown on the first row moves focus to the next (roving tabindex) — proves
-    # a navigation key is delivered to the focused element, not just Enter.
-    await session.press_key("#r1", "ArrowDown", id=page["id"], gate=OPEN_GATE)
-    echo = await session.query_selector("#picked", id=page["id"], gate=OPEN_READ_GATE)
-    assert echo["element"]["text"] == "focus:Avocado"
-
-
-@pytest.mark.asyncio
-async def test_unsupported_key_refused(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    # A string that is not a key at all never reaches Chrome (the MCP gate
-    # refuses it earlier too; the primitive is defence in depth).
-    with pytest.raises(ValueError, match="unsupported key"):
-        await session.press_key("#r1", "NotAKey", id=page["id"], gate=OPEN_GATE)
-
-
-@pytest.mark.asyncio
 async def test_ambiguous_selector_refused(session):
     blank = await session.new_blank_tab(max_tabs=10)
     page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
@@ -134,16 +111,6 @@ async def test_chords_and_editing_keys_reach_a_contenteditable_with_their_modifi
     await session.press_key("#ed", "End", id=page["id"], gate=OPEN_GATE)
     echo = await session.query_selector("#seen", id=page["id"], gate=OPEN_READ_GATE)
     assert echo["element"]["text"] == seen + "[|End]"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("key", ["Ctrl+h", "Enterr", "Control+"])
-async def test_the_backend_refuses_malformed_keys_too(session, key):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-    with pytest.raises(ValueError, match="unsupported key"):
-        await session.press_key("#r1", key, id=page["id"], gate=OPEN_GATE)
-
 
 
 # A zero-size editor whose focus handler hands focus to another field — the
@@ -196,7 +163,6 @@ async def test_a_hidden_editor_that_keeps_focus_receives_the_text(session):
     await session.press_key("#ok", "Enter", id=page["id"], gate=open_hidden_editor_gate())
     echo = await session.query_selector("#seen", id=page["id"], gate=OPEN_READ_GATE)
     assert echo["element"]["text"] == "hiEnter"
-
 
 
 # The editor sits in a (visible, same-origin) iframe; its focus handler hands

@@ -49,3 +49,31 @@ def test_invalidate_drops_the_entry(fake_clock):
     cache.invalidate("p1")
     cache.invalidate("never-cached")  # a no-op
     assert cache.get("p1", A) is None
+
+
+def test_invalidate_drops_only_the_named_tabs_entry(fake_clock):
+    """The cache is keyed per tab: dropping one tab's snapshot spares the others.
+
+    ``invalidate_dom_cache`` names one tab, and the two callers that drop an
+    entry on the agent's behalf (a write, a navigation) are likewise about one
+    tab. Clearing the whole store instead would silently throw away every other
+    tab's parse, so each of them re-fetches and re-parses its page on its next
+    read -- a tab the agent is mid-way through paginating included.
+
+    Covering this at the keying layer rather than through a browser: this was
+    the one claim of the deleted
+    ``test/e2e/test_dom_cache_invalidation.py::test_invalidate_drops_only_the_named_tabs_snapshot``
+    that mutation testing found nothing else caught (see
+    ``docs/e2e-test-reconciliation-and-review-rules.md``). Every other test in
+    this file uses a single handle, so `self._entries.clear()` in place of
+    `pop(handle)` passed the whole suite.
+    """
+    cache = SoupCache(clock=fake_clock())
+    kept, dropped = _soup("kept"), _soup("dropped")
+    cache.put("p1", A, dropped)
+    cache.put("p2", B, kept)
+
+    cache.invalidate("p1")
+
+    assert cache.get("p1", A) is None
+    assert cache.get("p2", B).soup is kept

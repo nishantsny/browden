@@ -29,7 +29,6 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import pytest
 import yaml
 
-from browden.configs.loader.refresher import DEFAULT_RELOAD_INTERVAL_SECONDS
 from browden.mcp.session_management.browser_session_manager import BrowserSessionManager
 from browden.mcp.validator import ReadGate, ValidationError
 from browden.web_navigator.utils.network_utils import get_free_port
@@ -62,19 +61,6 @@ async def _open(session, url):
 
 def _handle(tab_id: str) -> str:
     return tab_id.split("-", 1)[1]
-
-
-@pytest.mark.asyncio
-async def test_an_off_list_tab_is_closed_in_chrome_and_not_listed(chrome):
-    backend, session = chrome
-    kept = await _open(session, ON)
-    off = await _open(session, OFF)
-
-    listed = [t["id"] for t in await session.list_tabs(gate=REFUSE_OFF)]
-
-    assert kept["id"] in listed and off["id"] not in listed
-    assert _handle(off["id"]) not in backend.list_handles(), "the off-list tab is still open in Chrome"
-    assert _handle(off["id"]) not in session._registry._last_access
 
 
 @pytest.mark.asyncio
@@ -118,7 +104,11 @@ async def test_a_tab_gone_before_its_close_counts_as_closed(chrome):
 # -- through the MCP server: the rules tighten under an open tab ----------------
 
 _PAGE = b"<html><body><p id='p'>page</p></body></html>"
-_RELOAD_DEADLINE = DEFAULT_RELOAD_INTERVAL_SECONDS + 15
+# The config poller's interval is tightened to 0.2s in the ``server`` fixture
+# (as test_allowlist_reload.py does), so a reload lands in well under a second
+# instead of the 10s production default. The deadline stays generous: it is a
+# timeout for a hung poller, not the expected wait.
+_RELOAD_DEADLINE = 15
 
 
 class _Handler(BaseHTTPRequestHandler):
@@ -152,10 +142,16 @@ def _rules(*paths):
 
 
 @pytest.fixture
-def server(tmp_path):
-    """A live MCP server watching an allowlist that starts by allowing /ok and /off."""
+def server(tmp_path, monkeypatch):
+    """A live MCP server watching an allowlist that starts by allowing /ok and /off.
+
+    ``BROWDEN_RELOAD_INTERVAL`` is tightened so the two MCP tests below do not
+    each sit through a real 10s config poll.
+    """
     sys.path.insert(0, os.path.dirname(__file__))
     from mcp_harness import McpServerHarness
+
+    monkeypatch.setenv("BROWDEN_RELOAD_INTERVAL", "0.2")
 
     cfg = tmp_path / "allowlist.yaml"
     cfg.write_text(yaml.safe_dump(_rules("^/ok", "^/off"), sort_keys=False))
@@ -193,7 +189,7 @@ async def _tighten_and_wait_until_unlisted(mcp, server, tab) -> None:
     while time.monotonic() < end:
         if tab not in await _listed_ids(mcp):
             return
-        await asyncio.sleep(0.5)
+        await asyncio.sleep(0.05)
     raise AssertionError("the tightened rules never took effect on list_tabs")
 
 

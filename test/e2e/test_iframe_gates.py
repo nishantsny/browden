@@ -258,15 +258,28 @@ async def test_cross_origin_frame_is_refused_and_focus_returns_to_top(
 @pytest.mark.asyncio
 async def test_frame_whose_src_is_not_readable_is_refused(
         frame_server, mcp_client_session, site, profiles):
-    # The plain profile can't read the second origin at all: the declared src
-    # fails the read gate, which is a refusal on the allowlist, not on origin.
+    # The plain profile can't read the second origin at all, so the declared src
+    # is gated BEFORE the switch rather than by the origin check afterwards.
+    #
+    # Which gate fires: the site is served over plain http on 127.0.0.1, and the
+    # plain profile names no website_overrides entry for the frame's host, so the
+    # *scheme* gate rejects it first -- it never reaches the allowlist. This
+    # test's comment used to claim "a refusal on the allowlist, not on origin",
+    # and nobody noticed, because both of its assertions were negatives
+    # (`"frame_url" not in`, `"cross-origin" not in`) that an http-scheme refusal
+    # satisfies just as well as the allowlist refusal it believed it was seeing.
+    # See review_rules/assert-refusals-positively.
     plain = profiles[0]
     async with mcp_client_session(frame_server) as mcp:
         tab = await _open(mcp, plain, f"{site}/frames/cross")
 
         refused = (await _switch(mcp, tab, "#child")).lower()
-        assert "frame_url" not in refused
-        assert "cross-origin" not in refused
+        # Positively: the scheme gate refused the declared src by name. The two
+        # absent substrings stay as secondary guards -- no frame was entered
+        # ("frame_url"), and the refusal came from the pre-switch src check
+        # rather than the post-switch origin check ("cross-origin").
+        assert "scheme not allowed" in refused, refused
+        assert "frame_url" not in refused and "cross-origin" not in refused, refused
         await _assert_at_top(mcp, tab)
 
 
@@ -279,7 +292,9 @@ async def test_a_frame_is_judged_by_the_tabs_own_profile(
         wide_tab = await _open(mcp, wide, f"{site}/frames/scoped")
 
         # /private/* is readable only in the wide profile.
-        assert "frame_url" not in await _switch(mcp, plain_tab, "#child")
+        refused = await _switch(mcp, plain_tab, "#child")
+        assert "allowlist" in refused.lower(), refused
+        assert "frame_url" not in refused, refused
         await _assert_at_top(mcp, plain_tab)
 
         json.loads(await _switch(mcp, wide_tab, "#child"))
@@ -289,7 +304,11 @@ async def test_a_frame_is_judged_by_the_tabs_own_profile(
 # -- ascent: the landed ancestor is re-gated ----------------------------------
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("profile, readable", [("wide", True), ("plain", False)])
+# `wide` only: the second origin IS readable there, so same-origin is the only
+# rule that can refuse -- which is the point. The `plain` parameter added a
+# second, weaker reason to refuse for an outcome its own docstring called
+# identical, at the cost of a real click plus a 2s settle.
+@pytest.mark.parametrize("profile, readable", [("wide", True)])
 async def test_parent_moved_cross_origin_loses_the_frame(
         frame_server, mcp_client_session, site, profiles, profile, readable):
     # wide: the second origin is readable, so only the same-origin rule can keep
@@ -358,24 +377,14 @@ async def test_a_read_after_the_frame_is_removed_errors_instead_of_reading_the_t
         assert (await _find(mcp, tab, "#top-only"))["found"] is True
         assert (await _find(mcp, tab, "#child"))["found"] is False
 
-
-@pytest.mark.asyncio
-async def test_force_reload_recovers_from_a_removed_frame_in_one_call(
-        frame_server, mcp_client_session, site, profiles):
-    plain = profiles[0]
-    async with mcp_client_session(frame_server) as mcp:
-        tab = await _open(mcp, plain, f"{site}/frames/same")
-        json.loads(await _switch(mcp, tab, "#child"))
-        await _call_text(mcp, "click", {"css_selector": "#remover", "id": tab})
-
-        # A reload returns to the top document anyway: the lost frame must not
-        # make the reload itself refuse.
+        # And force_reload_tab does not itself refuse because the recorded frame
+        # path is dead -- it returns to the top document and reloads. (Merged in
+        # from test_force_reload_recovers_from_a_removed_frame_in_one_call, which
+        # repeated this whole setup for those two calls.)
         reloaded = json.loads(await _call_text(mcp, "force_reload_tab", {"id": tab}))
         assert reloaded["reloaded"] is True, reloaded
         assert (await _find(mcp, tab, "#top-only"))["found"] is True
 
-
-# -- returning to the top page: only the read check applies --------------------
 
 @pytest.mark.asyncio
 async def test_default_content_works_on_an_about_blank_tab(
@@ -394,7 +403,10 @@ async def test_default_content_works_on_an_about_blank_tab(
 # -- frames the parent wrote: judged by the page that wrote them --------------
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("page", ["/frames/srcdoc", "/frames/blank"])
+# srcdoc, script-written about:blank, and a zero-size script-written
+# about:blank: three authoring routes to an inherited origin, one tab each
+# instead of a separate test for the hidden case.
+@pytest.mark.parametrize("page", ["/frames/srcdoc", "/frames/blank", "/frames/hidden-blank"])
 async def test_a_frame_the_page_wrote_is_judged_by_that_page(
         frame_server, mcp_client_session, site, profiles, page):
     plain = profiles[0]
@@ -433,17 +445,11 @@ async def test_a_hidden_frame_named_by_a_rule_is_entered(frame_server, mcp_clien
 
 
 @pytest.mark.asyncio
-async def test_a_hidden_about_blank_frame_inherits_the_parent_and_is_entered(
-        frame_server, mcp_client_session, site, profiles):
-    async with mcp_client_session(frame_server) as mcp:
-        tab = await _open(mcp, profiles[0], f"{site}/frames/hidden-blank")
-        entered = json.loads(await _switch(mcp, tab, "#child"))
-        assert entered["frame_url"] == f"{site}/frames/hidden-blank"
-        assert (await _find(mcp, tab, "#in-frame"))["element"]["text"] == "INSIDE"
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("page", ["hidden-unlisted", "hidden-plain"])
+# hidden-unlisted only: `hidden-plain` ran the same code path to the same
+# assertion, and the "no rule matches this page" lookup behind it is pinned by
+# test/unit/mcp/validator/test_read_gates.py::
+# test_hidden_frame_selectors_come_from_the_rules_matching_the_page.
+@pytest.mark.parametrize("page", ["hidden-unlisted"])
 async def test_a_hidden_frame_no_rule_names_is_refused(
         frame_server, mcp_client_session, site, profiles, page):
     # hidden-unlisted: the page's rule names iframe.editor, this frame is
@@ -499,7 +505,10 @@ async def test_a_frame_whose_url_is_denied_is_refused(frame_server, mcp_client_s
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("page", ["cross", "hidden-cross"])
+# `cross` only: hidden-ness is orthogonal to the origin check, and the hidden x
+# cross combination is already covered by
+# test_a_cross_origin_frame_is_ignored_even_hidden_and_opted_in.
+@pytest.mark.parametrize("page", ["cross"])
 async def test_allow_all_ignores_a_cross_origin_frame_visible_or_hidden(
         frame_server, mcp_client_session, site, tmp_path, page):
     async with mcp_client_session(frame_server) as mcp:

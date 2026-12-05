@@ -67,36 +67,25 @@ async def _state(session, tab_id):
 
 
 @pytest.mark.asyncio
-async def test_clicking_a_label_selects_its_hidden_radio(session):
+@pytest.mark.parametrize("selector, expected", [
+    ('label[for="stage2"]', "stage2:on"),      # radio, hidden at left:-9999px
+    ('label[for="consent"]', "consent:on"),    # checkbox, display:none
+], ids=["offscreen-radio", "display-none-checkbox"])
+async def test_clicking_a_label_activates_its_hidden_input(session, selector, expected):
+    """The ``<label>`` is the only visible control; the real click must reach the input.
+
+    How the input is hidden does not change what browden acts on -- the label is
+    always the click target -- so the two shapes are one parametrize rather than
+    two Chrome launches. The page's own ``change`` echo is what confirms it, which
+    also proves the click invalidated the DOM cache.
+    """
     blank = await session.new_blank_tab(max_tabs=10)
     page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
 
     assert await _state(session, page["id"]) == "none"
 
-    await session.click('label[for="stage2"]', id=page["id"], gate=OPEN_GATE)
-    assert await _state(session, page["id"]) == "stage2:on"
-
-
-@pytest.mark.asyncio
-async def test_clicking_a_label_ticks_its_display_none_checkbox(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    await session.click('label[for="consent"]', id=page["id"], gate=OPEN_GATE)
-    assert await _state(session, page["id"]) == "consent:on"
-
-
-@pytest.mark.asyncio
-async def test_radio_group_switches_between_labels(session):
-    """Selecting a second option moves the group, as a real radio group must."""
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    await session.click('label[for="stage1"]', id=page["id"], gate=OPEN_GATE)
-    assert await _state(session, page["id"]) == "stage1:on"
-
-    await session.click('label[for="stage2"]', id=page["id"], gate=OPEN_GATE)
-    assert await _state(session, page["id"]) == "stage2:on"
+    await session.click(selector, id=page["id"], gate=OPEN_GATE)
+    assert await _state(session, page["id"]) == expected
 
 
 @pytest.mark.asyncio

@@ -1,46 +1,40 @@
-"""End-to-end: EVERY shipped sample config boots the real MCP server.
+"""End-to-end: a shipped sample config boots the real MCP server process.
 
-Regression guard for a whole class of bug: a write action gains a new page-rule
-field (e.g. ``field_ids`` for write-text, ``keys`` for press-key) that the
-*runtime* parser accepts, but the *file-load schema* (``configs/loader/schema.py``)
-does not — so the config parses fine in unit tests that build ``BrowdenRuntimeConfiguration``
-from a dict, yet the deployed server refuses it on load (``unknown keys [...]``)
-and the feature is dead in production.
+One boot, not twelve. What needs a subprocess here is ``main()``'s *exit
+wiring*: a ``ConfigError`` on load becomes a ``parser.error`` and the process
+dies before it binds its port, so ``harness.start()`` raises rather than the
+server coming up half-configured. That is the only claim in this file a real
+process is required for.
 
-Booting the real ``python -m browden.mcp.server`` subprocess against each shipped
-sample exercises the same ``load_runtime_configuration`` -> ``validate_allowlist_data`` ->
-``BrowdenRuntimeConfiguration`` path the live service uses on startup — the path
-dict-constructed tests skip. ``main()`` turns a ``ConfigError`` into a
-``parser.error`` (a non-zero exit), so a schema-rejected sample makes the process
-die before it binds, and ``harness.start()`` raises.
+Whether each sample *parses* is a pure function of the file -- the
+``load_runtime_configuration`` -> ``validate_allowlist_data`` ->
+``BrowdenRuntimeConfiguration`` path, with no browser and no socket. All twelve
+samples are checked through it, parametrized over the same glob and including
+the empty-glob meta-guard, by
+``test/unit/configs/test_sample_configs_load.py`` -- in about half a second,
+where this file spent twelve server subprocesses and twelve port binds. See
+``review_rules/e2e-must-load-a-page``.
 
-Deliberately parametrized over ALL of ``configs/samples/*.yaml`` (not one named
-file), so a FUTURE action/field whose sample skips a schema update is caught here
-automatically — no need to remember to add a per-feature test.
+The sample booted here is the one the installer actually writes
+(``setup/onetime_setup.py``), so this is the configuration a deployed server
+really starts under.
 """
 from pathlib import Path
 
-import pytest
-
-SAMPLES_DIR = Path(__file__).resolve().parents[2] / "configs" / "samples"
-SAMPLES = sorted(SAMPLES_DIR.glob("*.yaml"))
+REPO_ROOT = Path(__file__).resolve().parents[2]
+INSTALLED_SAMPLE = REPO_ROOT / "configs" / "samples" / "read_only_on_popular_websites.yaml"
 
 
-def test_sample_dir_is_populated():
-    # Guard the parametrization itself: an empty glob would make the per-sample
-    # test below vacuously "pass" (zero cases), hiding a moved/renamed dir.
-    assert SAMPLES, f"no sample configs found under {SAMPLES_DIR}"
-
-
-@pytest.mark.parametrize("sample", SAMPLES, ids=lambda p: p.name)
-def test_shipped_sample_boots_server(tmp_path, sample):
+def test_the_installed_sample_boots_a_real_server(tmp_path):
     from mcp_harness import McpServerHarness
+
+    assert INSTALLED_SAMPLE.exists(), INSTALLED_SAMPLE
 
     cache = tmp_path / "cache"
     cache.mkdir()  # the harness opens its log file in here, so it must exist
-    harness = McpServerHarness(cache, allowlist_path=sample)
+    harness = McpServerHarness(cache, allowlist_path=INSTALLED_SAMPLE)
 
-    # Raises "MCP server died during startup ..." if `sample` fails schema
-    # validation on load — the exact production failure this guards against.
+    # Raises "MCP server died during startup ..." if the sample fails schema
+    # validation on load -- the exact production failure this guards against.
     harness.start()
     harness.stop()

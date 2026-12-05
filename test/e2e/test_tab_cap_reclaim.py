@@ -64,17 +64,3 @@ async def test_cap_reclaims_an_idle_tab_and_the_retry_opens_one(session):
     assert third["id"] in open_ids
     assert first["id"] not in open_ids  # the idle tab was really closed in Chrome
     assert len(open_ids) <= MAX_TABS  # and the cap still holds
-
-
-@pytest.mark.asyncio
-async def test_cap_still_refuses_when_nothing_is_idle(session):
-    manager, _clock = session  # clock never advanced -> the tabs stay fresh
-    first = await manager.new_blank_tab(max_tabs=MAX_TABS)
-    second = await manager.new_blank_tab(max_tabs=MAX_TABS)
-
-    with pytest.raises(RuntimeError, match=f"session limit of {MAX_TABS} tabs reached"):
-        await manager.new_blank_tab(max_tabs=MAX_TABS)
-
-    # The in-use tabs were not sacrificed to serve the request that failed.
-    open_ids = {t["id"] for t in await manager.list_tabs(gate=OPEN_READ_GATE)}
-    assert {first["id"], second["id"]} <= open_ids

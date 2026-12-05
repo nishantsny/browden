@@ -1,10 +1,17 @@
-"""End-to-end for setup/fetch_tranco.py: the whole fetch pipeline against the
+"""setup/fetch_tranco.py end to end: the whole fetch pipeline against the
 committed N=50 Tranco response, then the snapshot is consumed by the real read
 gate's data layer.
 
 No network: urlopen is faked to serve ``/top-1m-id`` (a test id) and the matching
 ``/download/<id>/50`` (the committed CSV fixture). Exercises id-resolution ->
-download -> CSV parse -> gzip write -> TrancoList membership.
+download -> CSV parse -> gzip write -> TrancoList membership -- the round trip
+``test_fetch_tranco.py`` does not cover, since a writer/reader mismatch between
+``setup/`` and ``browden/mcp/validator/tranco.py`` would silently empty the read
+gate's allowlist.
+
+This lived in ``test/e2e/`` until the test reconciliation moved it: it fakes
+``urlopen`` and never touches Chrome, a server or the network, so by
+``review_rules/e2e-must-load-a-page`` it was a unit test misfiled in e2e.
 """
 import io
 import sys
@@ -14,11 +21,11 @@ import pytest
 
 from browden.mcp.validator.tranco import TrancoList
 
-SETUP_DIR = Path(__file__).resolve().parents[2] / "setup"
+SETUP_DIR = Path(__file__).resolve().parents[3] / "setup"
 sys.path.insert(0, str(SETUP_DIR))
 import fetch_tranco as ft  # noqa: E402
 
-FIXTURE = Path(__file__).resolve().parents[1] / "fixtures" / "tranco-top-50.csv"
+FIXTURE = Path(__file__).resolve().parents[2] / "fixtures" / "tranco-top-50.csv"
 
 
 @pytest.fixture

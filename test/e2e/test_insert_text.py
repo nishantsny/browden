@@ -35,40 +35,27 @@ def session(new_backend, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_fill_clears_and_replaces_number_input(session):
+@pytest.mark.parametrize("selector, value, echo_id", [
+    ("#tip", "0", "#tipecho"),                     # <input type=number>, had "5"
+    ("#note", "leave at door", "#noteecho"),       # <textarea>, had "old text"
+], ids=["number-input", "textarea"])
+async def test_fill_clears_and_replaces_the_field(session, selector, value, echo_id):
+    """``clear()`` then ``send_keys``, so the new value replaces rather than appends.
+
+    Drop the ``clear()`` and the number case is the one that notices: typing "0"
+    into a field holding "5" would echo "50". The two element types differ only
+    in which field is written, so they are one parametrize.
+    """
     blank = await session.new_blank_tab(max_tabs=10)
     page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
 
-    res = await session.insert_text("#tip", "0", id=page["id"], gate=OPEN_GATE)
+    res = await session.insert_text(selector, value, id=page["id"], gate=OPEN_GATE)
     assert res["inserted"] is True
-    assert res["value"] == "0"
+    assert res["value"] == value
     assert res["id"] == page["id"]
 
-    # The echo reflects the field's live value: clear() wiped the "5" and "0" was
-    # typed (so the result is "0", not "50").
-    echo = await session.query_selector("#tipecho", id=page["id"], gate=OPEN_READ_GATE)
-    assert echo["found"] is True
-    assert echo["element"]["text"] == "0"
-
-
-@pytest.mark.asyncio
-async def test_fill_replaces_textarea_content(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    await session.insert_text("#note", "leave at door", id=page["id"], gate=OPEN_GATE)
-
-    echo = await session.query_selector("#noteecho", id=page["id"], gate=OPEN_READ_GATE)
-    assert echo["found"] is True
-    assert echo["element"]["text"] == "leave at door"
-
-
-@pytest.mark.asyncio
-async def test_fill_refuses_ambiguous_selector(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    # Two <output> elements match — the backend refuses rather than type into an
-    # arbitrary one (the DOM moved under a snapshot that had validated one match).
-    with pytest.raises(ValueError, match="matched 2 live elements"):
-        await session.insert_text("output", "x", id=page["id"], gate=OPEN_GATE)
+    # The echo reflects the field's live value, so this also proves the write
+    # fired `input` events and invalidated the DOM cache.
+    found = await session.query_selector(echo_id, id=page["id"], gate=OPEN_READ_GATE)
+    assert found["found"] is True
+    assert found["element"]["text"] == value

@@ -118,16 +118,3 @@ async def test_tick_restarts_chrome_only_once_the_installed_version_changes(inst
     fresh = await manager.new_blank_tab(max_tabs=10)
     assert fresh["id"] != tab["id"]
     assert backend._chrome_proc is not first and backend._chrome_proc.poll() is None
-
-
-@pytest.mark.asyncio
-async def test_tick_leaves_an_outdated_chrome_running_when_the_key_is_off(installed, make_manager):
-    manager, backend = make_manager(auto_restart=False)
-    await manager.new_blank_tab(max_tabs=10)
-    first = backend._chrome_proc
-
-    installed.set("999.0.0.1")
-    await asyncio.sleep(REAP_INTERVAL * 5)  # ample ticks had the key been on
-
-    assert first.poll() is None
-    assert backend._chrome_proc is first

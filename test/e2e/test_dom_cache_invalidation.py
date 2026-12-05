@@ -9,21 +9,23 @@ DOM *behind the cache's back*. That's staged by calling the **backend** directly
 tools invalidate the cache for you, the page's own JS obviously does not. The page
 is an inline ``data:`` document, so the run is deterministic and offline.
 
-The other half of the contract is here too: a write through the session drops the
-snapshot itself, so the read after it needs no invalidate — also when the write
-raised after it had already changed the page.
+Only the two facts no fake can produce are left here. A FakeBackend that flips
+its source string reproduces staleness, but not that Chrome's ``page_snapshot``
+returns the *live mutated* DOM rather than the served source — which is what the
+first test needs — nor the difference between re-reading and re-fetching, which
+is what the second contrasts. The rest of the contract (a write drops the
+snapshot, a dead handle's error envelope, per-tab cache keying) is decided above
+the driver and lives in ``test/unit/mcp/test_gated_page.py`` and
+``test/unit/web_navigator/test_session.py``, the former parametrized over every
+write tool, so it is strictly broader than the e2e copy was. See
+``review_rules/e2e-must-load-a-page``.
 """
-import importlib
 import urllib.parse
-from unittest.mock import patch
 
 import pytest
 
-from browden.configs.loader import RuntimeConfigurationRefresher
-from browden.dependencies.selenium import StaleElementReferenceException
 from browden.mcp.session_management.browser_session_manager import BrowserSessionManager
-from browden.mcp.validator import BrowdenRuntimeConfiguration, ValidationError
-from gates import OPEN_GATE, OPEN_READ_GATE
+from gates import OPEN_READ_GATE
 
 HTML = """<html><body>
   <button id="add"
@@ -96,104 +98,3 @@ async def test_invalidate_keeps_live_dom_state_that_force_reload_discards(sessio
     assert reloaded["reloaded"] is True
     gone = await session.query_selector("#late", id=page["id"], gate=OPEN_READ_GATE)
     assert gone["found"] is False  # the reload threw the JS-built node away
-
-
-@pytest.mark.asyncio
-async def test_a_write_drops_the_snapshot_so_the_next_read_sees_what_it_changed(session):
-    # The counterpart of the tests above: the same DOM change, made by browden's
-    # own ``click`` this time, needs no invalidate_dom_cache.
-    page = await _page_with_primed_cache(session)
-
-    await session.click("#add", id=page["id"], gate=OPEN_GATE)
-
-    fresh = await session.query_selector("#late", id=page["id"], gate=OPEN_READ_GATE)
-    assert fresh["found"] is True
-    assert fresh["reloaded"] is False  # re-fetched from the live DOM, not reloaded
-
-
-@pytest.mark.asyncio
-async def test_a_write_that_fails_after_acting_still_drops_the_snapshot(session):
-    # ``#qty`` re-renders itself on change, the way a framework re-mounts a field:
-    # clearing it fires the handler, which changes the page and swaps the input
-    # out, so the typing that follows raises on a node that is gone. The page
-    # changed all the same, so the snapshot from before must not answer the next read.
-    page = await _page_with_primed_cache(session)
-
-    with pytest.raises(StaleElementReferenceException):
-        await session.insert_text("#qty", "2", id=page["id"], gate=OPEN_GATE)
-
-    fresh = await session.query_selector("#late", id=page["id"], gate=OPEN_READ_GATE)
-    assert fresh["found"] is True
-
-
-@pytest.mark.asyncio
-async def test_invalidate_on_a_closed_tab_reports_tab_gone(session):
-    page = await _page_with_primed_cache(session)
-    # A second tab so the one under test isn't the last (the last can't be closed).
-    await session.new_blank_tab(max_tabs=10)
-    await session.close_tab(page["id"])
-
-    res = await session.invalidate_dom_cache(id=page["id"])
-
-    assert "error" in res
-    assert res["id"] == page["id"]
-    assert "invalidated" not in res
-
-
-@pytest.mark.asyncio
-async def test_invalidate_drops_only_the_named_tabs_snapshot(session, backend):
-    # The drop is keyed by the tab's own handle, so a sibling tab — same session,
-    # same page, same kind of page-side mutation — must keep answering from its
-    # own snapshot. Its *staleness* is what proves the invalidation was scoped.
-    first = await _page_with_primed_cache(session)
-    _page_clicks_add(backend)  # page 1 mutates itself
-    second = await _page_with_primed_cache(session)
-    _page_clicks_add(backend)  # page 2 mutates itself
-
-    await session.invalidate_dom_cache(id=first["id"])
-
-    assert (await session.query_selector("#late", id=first["id"], gate=OPEN_READ_GATE))["found"] is True
-    assert (await session.query_selector("#late", id=second["id"], gate=OPEN_READ_GATE))["found"] is False
-
-    # …and the sibling is exactly one invalidate away from catching up, so it was
-    # holding a stale snapshot rather than having been broken by the first drop.
-    await session.invalidate_dom_cache(id=second["id"])
-    assert (await session.query_selector("#late", id=second["id"], gate=OPEN_READ_GATE))["found"] is True
-
-
-@pytest.mark.asyncio
-async def test_invalidate_is_not_read_gated_but_reads_still_are(session, tmp_path):
-    """The tool skips the read gate; that must not widen what an agent can read.
-
-    Its docstring justifies dropping the ``document_url`` + ``ensure_url_allowed``
-    round-trip on the grounds that it drives no browser action and returns no page
-    content. The claim only holds if reads stay gated on the tab's live URL — so
-    this drives the real server tools against a tab parked on a URL the read policy
-    refuses: the invalidate succeeds, the read that follows does not.
-
-    A ``file://`` page keeps the run offline. The override keyed ``""`` is what
-    re-enables the ``file://`` scheme at all (see ``validate_url``), while its path
-    regex matches nothing on disk — so the refusal lands on the allowlist, which is
-    the gate under test, rather than on the scheme check ahead of it.
-    """
-    import browden.mcp.server as server
-    importlib.reload(server)
-
-    page_file = tmp_path / "page.html"
-    page_file.write_text(HTML)
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(f"file://{page_file}", id=blank["id"], gate=OPEN_READ_GATE)
-    primed = await session.query_selector("#marker", id=page["id"], gate=OPEN_READ_GATE)
-    assert primed["found"] is True  # readable while the policy still admits it
-
-    refuses_this_page = BrowdenRuntimeConfiguration({
-        "read": {"enabled": True, "tranco": {"enabled": False},
-                 "website_overrides": {"": ["^/definitely-not-this-path/.*"]}},
-    })
-    with patch.object(server._store, "route", return_value=session), \
-         patch.object(server, "_refresher", RuntimeConfigurationRefresher.static(refuses_this_page)):
-        assert await server.invalidate_dom_cache(id=page["id"]) == {
-            "id": page["id"], "invalidated": True}
-
-        with pytest.raises(ValidationError, match="not on the read allowlist"):
-            await server.query_selector("#marker", page["id"])

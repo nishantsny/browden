@@ -53,32 +53,3 @@ def test_select_page_switches_active_tab(backend):
 
     backend.select_tab(b.handle)
     assert selected_id() == b.handle
-
-
-def test_list_pages_marks_exactly_one_selected(backend):
-    backend.new_blank_tab()
-    a = backend.navigate(URL_A)
-    backend.new_blank_tab()
-    b = backend.navigate(URL_B)
-    backend.select_tab(a.handle)
-
-    pages = backend.list_tabs()
-
-    assert {a.handle, b.handle} <= {p.handle for p in pages}
-    selected = [p for p in pages if p.selected]
-    assert len(selected) == 1
-    assert selected[0].handle == a.handle
-
-
-def test_close_page_removes_only_that_tab(backend):
-    backend.new_blank_tab()
-    a = backend.navigate(URL_A)
-    backend.new_blank_tab()
-    b = backend.navigate(URL_B)
-    assert {a.handle, b.handle} <= {p.handle for p in backend.list_tabs()}
-
-    backend.close_tab(b.handle)
-
-    remaining = {p.handle for p in backend.list_tabs()}
-    assert b.handle not in remaining
-    assert a.handle in remaining

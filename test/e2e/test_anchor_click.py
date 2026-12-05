@@ -50,22 +50,3 @@ async def test_click_fires_anchor_onclick(session):
     state = await session.query_selector("#state", id=page["id"], gate=OPEN_READ_GATE)
     assert state["found"] is True
     assert state["element"]["text"] == "shown"
-
-
-@pytest.mark.asyncio
-async def test_anchor_reveals_then_insert_text_zeroes_labelless_field(session):
-    # The exact grocery-tip shape: click the "Edit" anchor to un-hide a label-less
-    # number <input>, then type "0" into it. clear() wipes the "5" so the echo
-    # reads "0", not "50".
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    await session.click("#edit", id=page["id"], gate=OPEN_GATE)
-
-    res = await session.insert_text("#amt", "0", id=page["id"], gate=OPEN_GATE)
-    assert res["inserted"] is True
-    assert res["value"] == "0"
-
-    echo = await session.query_selector("#amtecho", id=page["id"], gate=OPEN_READ_GATE)
-    assert echo["found"] is True
-    assert echo["element"]["text"] == "0"

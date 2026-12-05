@@ -90,82 +90,58 @@ async def _cookies_sent(session, tab, site):
 
 
 @pytest.mark.asyncio
-async def test_an_incognito_tab_does_not_carry_the_profiles_cookies(session, site):
+async def test_incognito_isolation_runs_both_ways(session, site):
+    """Neither jar leaks into the other, observed through the real Cookie header.
+
+    Both directions on one setup. Forwards: the incognito tab arrives signed out,
+    so a CDP context that was created but left in the default jar fails here.
+    Backwards: signing into a second account in the incognito tab must not
+    disturb the profile's own session. The ``incognito`` flag on each tab record
+    is asserted in passing -- a listing that mislabels tabs is pinned without a
+    browser in ``test/unit/web_navigator/selenium_chrome/test_incognito_tabs.py``.
+    """
     normal = await _open(session)
     await _goto(session, normal, f"{site}/set?v=profile")
     assert "probe=profile" in await _cookies_sent(session, normal, site)
 
     incognito = await _open(session, incognito=True)
-
     assert incognito["incognito"] is True
-    # The whole point: this tab arrives signed out.
+    assert normal["incognito"] is False
+
+    # Forwards: this tab arrives signed out.
     assert await _cookies_sent(session, incognito, site) == "none"
 
-
-@pytest.mark.asyncio
-async def test_the_profile_does_not_pick_up_an_incognito_cookie(session, site):
-    normal = await _open(session)
-    await _goto(session, normal, f"{site}/set?v=profile")
-    incognito = await _open(session, incognito=True)
+    # Backwards: a second account set in the incognito tab stays there.
     await _goto(session, incognito, f"{site}/set?v=incognito")
-
     assert "probe=incognito" in await _cookies_sent(session, incognito, site)
-    # Isolation is two-way: logging into a second account in an incognito tab
-    # must not disturb the profile's own session.
     profile_sees = await _cookies_sent(session, normal, site)
     assert "probe=profile" in profile_sees
     assert "incognito" not in profile_sees
 
 
 @pytest.mark.asyncio
-async def test_two_incognito_tabs_share_one_session(session, site):
-    # Two incognito windows in a real Chrome share a cookie jar, so a login in
-    # one is usable in the other. Same here.
+async def test_incognito_tabs_share_one_jar_that_dies_with_the_last_of_them(session, site):
+    """Two incognito tabs share a session; closing them all discards it.
+
+    The shared jar is what makes a login in one incognito tab usable in the next
+    mid-flow. The discard is the security half: a context disposed in
+    bookkeeping but not in Chrome would hand a later incognito tab a stale
+    login. Unit coverage only sees the ``Target.disposeBrowserContext`` call --
+    whether Chrome honoured it needs a real jar.
+    """
     first = await _open(session, incognito=True)
     await _goto(session, first, f"{site}/set?v=shared")
 
     second = await _open(session, incognito=True)
-
     assert second["incognito"] is True
     assert "probe=shared" in await _cookies_sent(session, second, site)
 
-
-@pytest.mark.asyncio
-async def test_closing_the_last_incognito_tab_discards_its_cookies(session, site):
-    incognito = await _open(session, incognito=True)
-    await _goto(session, incognito, f"{site}/set?v=temporary")
-    assert "probe=temporary" in await _cookies_sent(session, incognito, site)
-
-    await session.close_tab(id=incognito["id"])
+    await session.close_tab(id=first["id"])
+    await session.close_tab(id=second["id"])
 
     # A later incognito tab is a genuinely new session, not a continuation.
     reopened = await _open(session, incognito=True)
     assert await _cookies_sent(session, reopened, site) == "none"
-
-
-@pytest.mark.asyncio
-async def test_a_normal_tab_is_the_default_and_keeps_its_cookies(session, site):
-    # The flag is opt-in; nothing changes for callers that never pass it.
-    first = await _open(session)
-    assert first["incognito"] is False
-    await _goto(session, first, f"{site}/set?v=persisted")
-
-    second = await _open(session)
-
-    assert second["incognito"] is False
-    assert "probe=persisted" in await _cookies_sent(session, second, site)
-
-
-@pytest.mark.asyncio
-async def test_list_tabs_says_which_tabs_are_incognito(session, site):
-    normal = await _open(session)
-    incognito = await _open(session, incognito=True)
-
-    listed = {tab["id"]: tab["incognito"]
-              for tab in await session.list_tabs(gate=OPEN_READ_GATE)}
-
-    assert listed[normal["id"]] is False
-    assert listed[incognito["id"]] is True
 
 
 @pytest.mark.asyncio
