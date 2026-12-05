@@ -83,12 +83,44 @@ def _strategy_of(sessions, index=-1):
 
 
 def test_a_backend_given_no_strategy_asks_for_normal(tmp_path, sessions):
-    """The backend's own fallback, used wherever no config is wired in (the e2e harness)."""
+    """The backend's own fallback, used wherever no config is wired in (the e2e harness).
+
+    Note this one also passes *before* the change, and cannot do otherwise:
+    selenium's own ``ChromeOptions`` already reports ``normal`` when nobody has
+    set the capability, so there is no observable difference between "browden
+    asked for normal" and "browden asked for nothing". It documents the fallback
+    rather than evidencing the fix — the regression cases below are the ones that
+    fail on the old sources.
+    """
     backend = SeleniumChromeBackend(tmp_path / "profile")
     try:
         backend._drv()
         assert len(sessions) == 1
         assert _strategy_of(sessions) == "normal"
+    finally:
+        backend.shutdown()
+
+
+def test_the_strategy_is_read_at_session_creation_not_at_construction(tmp_path, sessions):
+    """The getter is consulted when a session is made, so a later edit is not missed.
+
+    Captured-at-construction would be the easy mistake: the server builds a
+    backend per tool call but the session outlives it, so a value read in
+    ``__init__`` would pin whatever the config said when the *backend object* was
+    made. This asserts the read happens at the launch instead.
+    """
+    reads = []
+
+    def strategy():
+        reads.append(len(sessions))
+        return "eager"
+
+    backend = SeleniumChromeBackend(tmp_path / "profile", page_load_strategy=strategy)
+    try:
+        assert reads == [], "constructing a backend must not read the config"
+        backend._drv()
+        assert reads == [0], "read once, as the session is created"
+        assert _strategy_of(sessions) == "eager"
     finally:
         backend.shutdown()
 
