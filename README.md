@@ -820,6 +820,13 @@ no allowlisted host) and includes a harness that stands the real MCP server up
 on an ephemeral port. The same suites run on every push/PR via the
 [`e2e` workflow](.github/workflows/e2e.yml).
 
+**[`DEVELOPMENT_GUIDE.md`](./DEVELOPMENT_GUIDE.md) is the guide to making a
+change here** — the branch-to-merge loop, which layer a test belongs in, the
+[review rules](./review_rules/README.md) to read once before reviewing a diff,
+and the worktree lifecycle (create one per change, delete it when its PR
+merges). [`CONTRIBUTING.md`](./CONTRIBUTING.md) covers issues, scope and
+releases.
+
 ## Future work
 
 - **Non-Chromium browsers** — extend the `WebNavigatorBackend` interface beyond

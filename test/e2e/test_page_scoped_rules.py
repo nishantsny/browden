@@ -1,18 +1,21 @@
-"""E2e: page-scoped read overrides and write rules, end-to-end through the MCP server.
+r"""E2e: page-scoped read overrides and write rules, end-to-end through the MCP server.
 
 A real server process under a custom allowlist whose ``127.0.0.1`` rules are
 *per page*, driven through the ``navigate`` / ``click`` MCP tools against a real
 (headless) Chrome and a tiny local HTTP server. Proves the two halves of the
 feature against live Chrome, not just the unit gates:
 
-* **read** — a page-scoped ``website_overrides`` entry admits only the pages its
-  rules match (``/products/<n>`` and, via ``match_on: url``, the hash-router page
-  ``/#/reports/<n>``) and refuses every other page on the same host — even though
-  listing the host at all is what demotes it from a blanket grant.
-* **write** — a ``click`` host whose label is scoped per page: "Add to cart" is
-  clickable only on ``/dp/*`` and "Place your order" only on ``/gp/buy/*``, so the
-  *same* button is allowed on one page and refused on another, and a page with no
-  click rule at all refuses before touching the DOM.
+* **read** — a ``match_on: url`` override scopes a hash-router page: the fragment
+  the server never sees survives the real load, and the landed page re-gates
+  clean for a subsequent read.
+* **write** — a ``click`` host whose label is scoped per page: on ``/dp/*`` "Add
+  to cart" is clickable and "Place your order" is not, so the *same* page admits
+  one button and refuses the other.
+
+The pre-load verdicts this file used to re-assert (an off-scope path, a ``\d+``
+near-miss, a click on a page with no click rule) are decided in ``validate_url``
+/ gate 1 before Chrome is touched, and live in ``test/unit/mcp/validator/`` —
+see ``review_rules/e2e-must-load-a-page``.
 
 The pages are served from ``127.0.0.1`` (opted in for plain http by the explicit
 override), so every load is local and offline.
@@ -118,26 +121,26 @@ async def _call_text(mcp, tool: str, args: dict) -> str:
 # -- read: page-scoped website_overrides -------------------------------------
 
 @pytest.mark.asyncio
-async def test_read_override_is_page_scoped(page_scoped_server, mcp_client_session, site):
-    async with mcp_client_session(page_scoped_server) as mcp:
-        handle = await _new_tab_id(mcp)
-
-        # An in-scope path loads (no allowlist refusal); an off-scope path and a
-        # near-miss (\d+) are both refused at the input gate, before any load.
-        assert "allowlist" not in (await _call_text(mcp, "navigate", {"url": f"{site}/products/7", "id": handle})).lower()
-        assert "allowlist" in (await _call_text(mcp, "navigate", {"url": f"{site}/products/abc", "id": handle})).lower()
-        assert "allowlist" in (await _call_text(mcp, "navigate", {"url": f"{site}/secret", "id": handle})).lower()
-
-
-@pytest.mark.asyncio
 async def test_read_override_match_on_url_scopes_hash_router(page_scoped_server, mcp_client_session, site):
     async with mcp_client_session(page_scoped_server) as mcp:
         handle = await _new_tab_id(mcp)
 
         # Both share the path "/" — only match_on: url tells them apart. The
-        # reports page is allowed (and re-gates clean after loading with its
-        # fragment intact); the admin page is refused.
-        assert "allowlist" not in (await _call_text(mcp, "navigate", {"url": f"{site}/#/reports/3", "id": handle})).lower()
+        # server never sees the fragment, so this distinction is client-side and
+        # only a real load can confirm it survived.
+        url = f"{site}/#/reports/3"
+        landed = json.loads(await _call_text(mcp, "navigate", {"url": url, "id": handle}))
+        # The page really loaded AND Chrome kept the fragment: a match_on: url
+        # rule that only gated the request string would still pass a "not
+        # refused" check, but the landed document.URL would have lost the hash.
+        assert landed["url"] == url, landed
+
+        # It also re-gates clean *after* the load: a read on the landed page is
+        # admitted, which is the half a pre-load verdict cannot establish.
+        read = json.loads(await _call_text(mcp, "query_selector", {"css_selector": "#atc", "id": handle}))
+        assert read["element"]["text"] == "Add to cart", read
+
+        # The sibling hash route no rule names is refused.
         assert "allowlist" in (await _call_text(mcp, "navigate", {"url": f"{site}/#/admin", "id": handle})).lower()
 
 
@@ -154,21 +157,3 @@ async def test_click_label_is_scoped_to_its_page(page_scoped_server, mcp_client_
         assert "clicked" in (await _call_text(mcp, "click", {"css_selector": "#atc", "id": handle}))
         assert "does not match any click label" in (
             await _call_text(mcp, "click", {"css_selector": "#order", "id": handle}))
-
-        # The exact mirror on /gp/buy/*: the two labels swap which is allowed.
-        await mcp.call_tool("navigate", {"url": f"{site}/gp/buy/x", "id": handle})
-        assert "clicked" in (await _call_text(mcp, "click", {"css_selector": "#order", "id": handle}))
-        assert "does not match any click label" in (
-            await _call_text(mcp, "click", {"css_selector": "#atc", "id": handle}))
-
-
-@pytest.mark.asyncio
-async def test_click_refused_on_readable_page_with_no_click_rule(page_scoped_server, mcp_client_session, site):
-    async with mcp_client_session(page_scoped_server) as mcp:
-        handle = await _new_tab_id(mcp)
-
-        # /products/<n> is readable (navigable) but has no click rule at all, so a
-        # click is refused at gate 1 — before the element is even queried.
-        await mcp.call_tool("navigate", {"url": f"{site}/products/7", "id": handle})
-        refusal = await _call_text(mcp, "click", {"css_selector": "#atc", "id": handle})
-        assert "not allowed on this page" in refusal

@@ -34,9 +34,17 @@ from browden.web_navigator.utils.network_utils import get_free_port
 
 # A fresh browser session: Chrome launch + attach + first navigation. Chrome
 # itself starts in ~0.3s on a developer box but several seconds on a cold,
-# loaded runner, so this is deliberately loose -- it still sits ~3x under the
-# 25s portal stall of #182, which is what it exists to catch.
-COLD_FIRST_NAVIGATE_BUDGET_S = 8.0
+# loaded runner.
+#
+# This budget is deliberately NOT tight. It gates the build (e2e.yml runs on
+# every PR with no continue-on-error and no retry), and it is the noisiest
+# measurement in the file, so it is set to catch only the order-of-magnitude
+# regressions it exists for -- #182's 25s portal stall above all -- and never
+# ordinary runner noise. It was 8.0s, roughly 2x the cost of the Chrome launch
+# it covers, which is a flaky build gate rather than a latency check. The warm
+# and cached budgets below sit comfortably clear of runner noise and stay tight;
+# the always-printed timing report is what makes gradual drift visible.
+COLD_FIRST_NAVIGATE_BUDGET_S = 20.0
 
 # A navigation in an already-running session: no launch, no first-load stalls.
 WARM_NAVIGATE_BUDGET_S = 3.0

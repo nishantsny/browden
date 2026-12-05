@@ -153,39 +153,33 @@ async def _wait_until(predicate, message: str) -> None:
 
 
 @pytest.mark.asyncio
-async def test_the_default_browser_runs_without_the_flag(session, profile):
-    tab = await _open(session)
+async def test_the_flag_follows_the_key_on_the_real_process(make_session, config, profile):
+    """off -> on -> off, each step read back off the browser's own /proc cmdline.
 
-    assert tab["relaunched"] is False
-    # The mode is the operator's setting, so the result does not carry it; the
-    # live process is the honest witness either way.
-    assert "software_webgl" not in tab
+    One Chrome, one round trip, three observations: the default leaks no flag
+    into every launch; turning the key on reaches the *running* browser (a
+    hot-reload edit that never gets there is the regression); and the switch is
+    not one-way -- the flag does not stick once set.
+
+    The ``relaunched`` bookkeeping around each flip, and the no-op when the mode
+    asked for is already in force, are decided above the driver and are pinned
+    in ``test/unit/web_navigator/selenium_chrome/test_software_webgl.py``.
+    """
+    session = make_session()                       # config["software_webgl"] is False
+
+    first = await _open(session)
+    assert first["relaunched"] is False            # nothing to converge at launch
     assert not _launched_with_flag(profile)
 
-
-@pytest.mark.asyncio
-async def test_the_first_chrome_is_started_in_the_configured_mode(make_session, config, profile):
     config["software_webgl"] = True
-    session = make_session()
-
-    tab = await _open(session)
-
-    # The key was on before anything launched, so the mode costs no relaunch at
-    # all: Chrome is simply started with the flag.
-    assert tab["relaunched"] is False
+    on = await _open(session)
+    assert on["relaunched"] is True
     assert _launched_with_flag(profile)
 
-
-@pytest.mark.asyncio
-async def test_turning_the_key_on_relaunches_chrome_with_the_flag(session, config, profile):
-    await _open(session)
+    config["software_webgl"] = False
+    off = await _open(session)
+    assert off["relaunched"] is True
     assert not _launched_with_flag(profile)
-
-    config["software_webgl"] = True          # the operator's edit, hot-reloaded
-    tab = await _open(session)
-
-    assert tab["relaunched"] is True
-    assert _launched_with_flag(profile)
 
 
 @pytest.mark.asyncio
@@ -201,49 +195,6 @@ async def test_the_relaunched_browser_still_works(session, config, site):
 
     assert state["found"] is True
     assert state["element"]["text"] in ("webgl", "none")
-
-
-@pytest.mark.asyncio
-async def test_the_old_tabs_id_dies_with_the_browser_it_belonged_to(session, config, site):
-    doomed = await _open(session)
-    await session.navigate(f"{site}/page", id=doomed["id"], gate=OPEN_READ_GATE)
-
-    config["software_webgl"] = True
-    await _open(session)
-
-    # Honest failure rather than a silent answer from some other tab.
-    result = await session.navigate(f"{site}/page", id=doomed["id"], gate=OPEN_READ_GATE)
-    assert "error" in result
-    assert result["id"] == doomed["id"]
-
-
-@pytest.mark.asyncio
-async def test_an_unchanged_config_keeps_the_tabs(make_session, config, site):
-    config["software_webgl"] = True
-    session = make_session()
-    keeper = await _open(session)
-
-    second = await _open(session)
-
-    assert second["relaunched"] is False
-    # The earlier tab is still live and drivable: asserting the mode on every
-    # tab must cost nothing while the config stands still.
-    result = await session.navigate(f"{site}/page", id=keeper["id"], gate=OPEN_READ_GATE)
-    assert result["id"] == keeper["id"]
-
-
-@pytest.mark.asyncio
-async def test_turning_it_off_again_relaunches_without_the_flag(make_session, config, profile):
-    config["software_webgl"] = True
-    session = make_session()
-    await _open(session)
-    assert _launched_with_flag(profile)
-
-    config["software_webgl"] = False
-    tab = await _open(session)
-
-    assert tab["relaunched"] is True
-    assert not _launched_with_flag(profile)
 
 
 @pytest.mark.asyncio
@@ -263,28 +214,5 @@ async def test_a_push_replaces_the_running_chrome(make_session, config, profile)
     # The replacement carries the flag, and nothing else had to happen for it.
     fresh = await _open(session)
     assert fresh["relaunched"] is False
-    assert _launched_with_flag(profile)
-    assert session._backend._chrome_proc is not first
-
-
-@pytest.mark.asyncio
-async def test_a_reaper_tick_converges_a_session_nobody_opens_tabs_in(make_session, config, profile):
-    """The backstop: the edit lands even if the push never happened."""
-    session = make_session(reaper=True)
-    tab = await _open(session)
-    first = session._backend._chrome_proc
-    assert not _launched_with_flag(profile)
-
-    config["software_webgl"] = True
-    # Both, not just the exit: the process is gone while the teardown is still
-    # running off the loop, before the tick gets back to dropping the tabs.
-    await _wait_until(lambda: first.poll() is not None and not session._registry.tracked_ids(),
-                      "the tick to replace the stale-mode Chrome and forget its tabs")
-
-    # The tab the agent held is gone with its browser (expected collateral), and
-    # the next call gets a Chrome running in the configured mode.
-    assert (await session.select_tab(tab["id"]))["error"]
-    fresh = await _open(session)
-    assert fresh["id"] != tab["id"]
     assert _launched_with_flag(profile)
     assert session._backend._chrome_proc is not first

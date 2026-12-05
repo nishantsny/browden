@@ -1,6 +1,17 @@
 """Runs the real setup/onetime_setup.py end to end under a throwaway service
 name and port, so an existing browden service is untouched. Skipped on
-hosts without a systemd user session (e.g. some CI runners / macOS)."""
+hosts without a systemd user session (e.g. some CI runners / macOS).
+
+Offline: BOTH snapshots setup would otherwise fetch are pre-seeded -- Tranco and
+the public suffix list. Until the test reconciliation, the PSL was left unseeded
+so setup downloaded ``https://publicsuffix.org/list/public_suffix_list.dat`` for
+real and the test asserted its checksum, which made this file hard-fail with no
+network and during any publicsuffix.org outage -- while ``test/e2e/README.md``
+claimed every test was offline. The PSL now comes from the installed
+``publicsuffix2`` package (as test_allowlist_reload.py already does) and the
+assertions pin the *skip* branch instead. See
+``review_rules/offline-and-deterministic-tests``.
+"""
 import gzip
 import re
 import shutil
@@ -30,6 +41,23 @@ def _systemd_user_available() -> bool:
     return r.stdout.strip() in {"running", "degraded"}
 
 
+def _seed_snapshots(config_dir: Path) -> Path:
+    """Pre-seed Tranco + the PSL so setup skips both fetches. Returns the Tranco path.
+
+    A real Tranco fetch downloads the top-400k list; a real PSL fetch reaches
+    publicsuffix.org. Seeding both keeps this test offline and fast.
+    """
+    import publicsuffix2
+
+    config_dir.mkdir(parents=True, exist_ok=True)
+    snapshot = config_dir / "tranco-top-400k.txt.gz"
+    with gzip.open(snapshot, "wt", encoding="utf-8") as fh:
+        fh.write("google.com\n")
+    shutil.copy(Path(publicsuffix2.__file__).resolve().parent / "public_suffix_list.dat",
+                config_dir / "public_suffix_list.dat")
+    return snapshot
+
+
 def _run_setup(args):
     return subprocess.run(
         [sys.executable, str(SCRIPT), *args],
@@ -51,12 +79,7 @@ def test_onetime_setup_installs_config_and_service(tmp_path):
     args = ["--mode", "service", "--port", str(port), "--config-dir", str(config_dir),
             "--service-name", service, "--python", sys.executable]
 
-    # Pre-seed the Tranco snapshot so setup's fetch step is skipped — keeps this
-    # test offline and fast (a real fetch would download the top-400k list).
-    config_dir.mkdir(parents=True, exist_ok=True)
-    snapshot = config_dir / "tranco-top-400k.txt.gz"
-    with gzip.open(snapshot, "wt", encoding="utf-8") as fh:
-        fh.write("google.com\n")
+    snapshot = _seed_snapshots(config_dir)
 
     try:
         res = _run_setup(args)
@@ -72,14 +95,17 @@ def test_onetime_setup_installs_config_and_service(tmp_path):
         assert installed.split(_PROVENANCE_MARKER, 1)[0] == \
             sample.split(_PROVENANCE_MARKER, 1)[0]
 
-        # setup fetched the PSL (its snapshot wasn't pre-seeded) and recorded its
-        # checksum in the provenance block; the Tranco snapshot WAS pre-seeded so
-        # its fetch was skipped and those fields stay empty placeholders.
+        # Both snapshots were pre-seeded, so setup skipped both fetches and left
+        # both checksum fields as the committed empty placeholders. (A snapshot
+        # setup *does* fetch gets its checksum recorded; that is checksum logic,
+        # not install wiring, and is unit territory.)
         provenance = _PROVENANCE_MARKER + installed.split(_PROVENANCE_MARKER, 1)[1]
-        assert re.search(r"^#\s*psl_checksum_sha256: [0-9a-f]{64}$",
-                         provenance, re.MULTILINE)
+        assert re.search(r"^#\s*psl_checksum_sha256:\s*$",
+                         provenance, re.MULTILINE), provenance
         assert re.search(r"^#\s*tranco_checksum_sha256:\s*$",
-                         provenance, re.MULTILINE)
+                         provenance, re.MULTILINE), provenance
+        # Both fetches announced themselves as skipped rather than running.
+        assert "public_suffix_list.dat" in res.stdout
 
         assert unit_path.exists()
         assert f"--allowlist {config_dir / 'allowlist.yaml'}" in unit_path.read_text()
@@ -129,10 +155,8 @@ def test_onetime_setup_stdio_mode_prints_config_and_writes_no_service(tmp_path):
     unit_path = Path.home() / ".config" / "systemd" / "user" / f"{service}.service"
     assert not unit_path.exists(), "unexpected leftover unit from a prior run"
 
-    # Pre-seed Tranco (offline/fast) and pin --python so no venv is built.
-    config_dir.mkdir(parents=True, exist_ok=True)
-    with gzip.open(config_dir / "tranco-top-400k.txt.gz", "wt", encoding="utf-8") as fh:
-        fh.write("google.com\n")
+    # Pre-seed both snapshots (offline/fast) and pin --python so no venv is built.
+    _seed_snapshots(config_dir)
 
     # --mode stdio is the default, but pass it explicitly to pin the contract.
     res = _run_setup(["--mode", "stdio", "--config-dir", str(config_dir),

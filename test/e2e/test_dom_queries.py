@@ -1,9 +1,21 @@
-"""End-to-end: the DOM-query + force_reload tools against a real (headless) Chrome.
+"""End-to-end: the DOM-query chain against a real (headless) Chrome.
 
-These go through ``BrowserSessionManager`` — the same path the MCP tools take — so they
-exercise the full chain: live Selenium ``page_snapshot`` -> soup cache ->
-``dom.query`` -> ``dom.serialize`` node. The page is an inline ``data:``
-document, so the run is deterministic and offline.
+One test, one tab. It goes through ``BrowserSessionManager`` — the same path the
+MCP tools take — so it exercises the full chain on a document Chrome really
+parsed: live Selenium ``page_snapshot`` -> soup cache -> ``dom.query`` ->
+``dom.serialize`` node. The page is an inline ``data:`` document, so the run is
+deterministic and offline.
+
+This is the designated **chain smoke**: the one e2e proof that real Chrome's
+snapshot HTML parses and queries. Every entry point's own envelope -- found /
+missing, class-token matching, ``limit``/``offset``/``next_offset`` arithmetic,
+the invalid-CSS error dict, the force_reload report -- is pure Python over a
+parsed document and has a FakeBackend twin in
+``test/unit/web_navigator/test_session.py`` and ``test/unit/dom/test_query.py``.
+The browser's own invalid-selector *message* is pinned by
+``test_page_snapshots.py::test_a_selector_the_browser_rejects_raises_invalid_selector``,
+and the live-DOM-versus-refetch distinction by ``test_dom_cache_invalidation.py``.
+See ``review_rules/e2e-must-load-a-page``.
 """
 import urllib.parse
 
@@ -32,86 +44,37 @@ def session(new_backend, tmp_path):
 
 
 @pytest.mark.asyncio
-async def test_get_element_by_id(session):
+async def test_the_live_chain_reads_the_document_chrome_parsed(session):
+    """Every read entry point, against one real page in one tab."""
     blank = await session.new_blank_tab(max_tabs=10)
     page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
+    tab = page["id"]
 
-    res = await session.get_element_by_id("logo", id=page["id"], gate=OPEN_READ_GATE)
-
+    # by id: the serialized node carries id, classes and text
+    res = await session.get_element_by_id("logo", id=tab, gate=OPEN_READ_GATE)
     assert res["found"] is True
     assert res["element"]["id"] == "logo"
     assert res["element"]["classes"] == ["brand", "mark"]
     assert res["element"]["text"] == "BG"
 
-    missing = await session.get_element_by_id("nope", id=page["id"], gate=OPEN_READ_GATE)
+    # a miss is a found=False envelope, not an error
+    missing = await session.get_element_by_id("nope", id=tab, gate=OPEN_READ_GATE)
     assert missing["found"] is False
     assert missing["element"] is None
 
+    # by class name: multi-token matching over the three list items
+    by_class = await session.get_elements_by_class_name("item js-item", id=tab, gate=OPEN_READ_GATE)
+    assert (by_class["total_count"], by_class["returned"]) == (3, 3)
+    assert {e["text"] for e in by_class["elements"]} == {"alpha", "beta", "gamma"}
 
-@pytest.mark.asyncio
-async def test_get_elements_by_class_name(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
+    # by CSS selector: the tag comes off the parsed node
+    one = await session.query_selector("p.note", id=tab, gate=OPEN_READ_GATE)
+    assert one["found"] is True
+    assert one["element"]["tag"] == "p"
+    assert one["element"]["text"] == "hello world"
 
-    res = await session.get_elements_by_class_name("item js-item", id=page["id"], gate=OPEN_READ_GATE)
-
-    assert res["total_count"] == 3
-    assert res["returned"] == 3
-    assert all("item" in e["classes"] for e in res["elements"])
-    assert {e["text"] for e in res["elements"]} == {"alpha", "beta", "gamma"}
-
-
-@pytest.mark.asyncio
-async def test_query_selector_single_match(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    res = await session.query_selector("p.note", id=page["id"], gate=OPEN_READ_GATE)
-
-    assert res["found"] is True
-    assert res["element"]["tag"] == "p"
-    assert res["element"]["text"] == "hello world"
-
-
-@pytest.mark.asyncio
-async def test_query_selector_all_paginates(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    first = await session.query_selector_all("li.item", id=page["id"], limit=2, offset=0, gate=OPEN_READ_GATE)
-    assert first["total_count"] == 3
-    assert first["returned"] == 2
-    assert first["next_offset"] == 2
-
-    rest = await session.query_selector_all("li.item", id=page["id"], limit=2, offset=2, gate=OPEN_READ_GATE)
-    assert rest["returned"] == 1
-    assert rest["next_offset"] is None
-
-
-@pytest.mark.asyncio
-async def test_query_selector_invalid_css_is_structured_error(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-
-    res = await session.query_selector("div::::bad", id=page["id"], gate=OPEN_READ_GATE)
-
-    assert "invalid CSS selector" in res["error"]
-    assert res["id"] == page["id"]
-
-
-@pytest.mark.asyncio
-async def test_force_reload_page(session):
-    blank = await session.new_blank_tab(max_tabs=10)
-    page = await session.navigate(DATA_URL, id=blank["id"], gate=OPEN_READ_GATE)
-    # Prime the cache, then force a reload and confirm the report.
-    await session.get_element_by_id("logo", id=page["id"], gate=OPEN_READ_GATE)
-
-    res = await session.force_reload_tab(id=page["id"], gate=OPEN_READ_GATE)
-
-    assert res["id"] == page["id"]
-    assert res["reloaded"] is True
-    assert res["url"].startswith("data:text/html")
-
-    # The page still queries correctly after the reload.
-    again = await session.get_element_by_id("logo", id=page["id"], gate=OPEN_READ_GATE)
-    assert again["found"] is True
+    # query_selector_all paginates over the same live parse
+    first = await session.query_selector_all("li.item", id=tab, limit=2, offset=0, gate=OPEN_READ_GATE)
+    assert (first["total_count"], first["returned"], first["next_offset"]) == (3, 2, 2)
+    rest = await session.query_selector_all("li.item", id=tab, limit=2, offset=2, gate=OPEN_READ_GATE)
+    assert (rest["returned"], rest["next_offset"]) == (1, None)

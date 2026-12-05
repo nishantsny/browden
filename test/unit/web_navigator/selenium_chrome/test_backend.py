@@ -740,3 +740,60 @@ def test_an_incognito_tab_leaves_the_launch_window_on_offer(mock_webdriver, chro
     assert info.handle == "incognito"
     assert be.has_unclaimed_window() is True
     assert be.new_blank_tab().handle == "launch"
+
+
+# -- the backend's own displayed check, independent of any gate ---------------
+
+class FakeTarget:
+    """A WebElement the acting primitives take, displayed or not as constructed.
+
+    Only the element is fake: ``click_target`` / ``upload_file_target`` run for
+    real, vetting included, so the check they make is the one pinned here.
+    """
+
+    def __init__(self, *, displayed=True):
+        self.displayed = displayed
+        self.sent: list[str] = []
+        self.clicked = False
+
+    def is_displayed(self):
+        return self.displayed
+
+    def is_enabled(self):
+        return True
+
+    def get_dom_attribute(self, name):
+        return None     # not a `multiple` input
+
+    def send_keys(self, value):
+        self.sent.append(value)
+
+    def click(self):
+        self.clicked = True
+
+
+def test_uploading_to_a_hidden_input_needs_the_gates_hidden_admission():
+    # The gate passes `hidden=` from its own hidden-input rule, and the backend
+    # requires displayed unless it did. A pass-through gate that waves a hidden
+    # input through without admitting it as hidden must still be refused here.
+    backend = _backend_with_driver(_make_fake_driver())
+    el = FakeTarget(displayed=False)
+
+    with pytest.raises(ValueError, match="not visible"):
+        backend.upload_file_target(el, "/tmp/clip.mp4")
+    assert el.sent == []                                        # nothing reached the browser
+
+    assert backend.upload_file_target(el, "/tmp/clip.mp4", hidden=True)["uploaded"] is True
+    assert el.sent == ["/tmp/clip.mp4"]                         # the admission waives the check
+
+
+def test_clicking_a_hidden_element_is_refused():
+    # click has no hidden admission at all: a non-displayed target is never clicked.
+    backend = _backend_with_driver(_make_fake_driver())
+    el = FakeTarget(displayed=False)
+
+    with pytest.raises(ValueError, match="not visible"):
+        backend.click_target(el)
+    assert el.clicked is False
+
+    assert backend.click_target(FakeTarget())["clicked"] is True

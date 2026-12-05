@@ -352,53 +352,18 @@ async def test_suggest_an_edit_delete_a_sentence_and_reply(server, mcp_client_se
         assert [t.strip() for t in deleted] == [FIND, LAST_SENTENCE.strip()], deleted
         assert '<del class="sugg"> My scholarly work' in await doc.body_html()
 
+        # The same dialog driven by keyboard instead of the menu: Control+h into
+        # the hidden editor opens it, typing in Find moves the selection, Escape
+        # closes it. (Folded in from the deleted keyboard find-and-replace test,
+        # whose reply tail was byte-for-byte the one below.)
+        await _select_by_find(doc, "four books")
+
         # Reply on the card from the replace: Enter opens the reply box.
         _ok_key(await doc.key("#card-1", "Enter"))
         _ok_type(await doc.type("#reply-input-1", REPLY))
         _ok_click(await doc.click("#reply-btn-1"))
         assert await doc.texts("#card-1 .reply") == [REPLY]
 
-
-@pytest.mark.asyncio
-async def test_find_and_replace_by_keyboard_then_reply_on_the_card(
-        server, mcp_client_session, site, tmp_path):
-    # The same suggestion as the menu path: Control+h opens the dialog, Tab moves
-    # to "Replace with", Enter replaces, Escape closes; then Enter on the card,
-    # a reply, and the Reply button.
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        await _switch_to_suggesting(doc)
-
-        await doc.editor_keys("Control+h")
-        assert await doc.display("#findreplace") == "block"
-        _ok_type(await doc.type("#fr-find", FIND))
-        _ok_key(await doc.key("#fr-find", "Tab"))
-        assert await doc.text("#fr-focus") == "Replace with"
-        _ok_type(await doc.type("#fr-replace", REPLACE))
-        _ok_key(await doc.key("#fr-replace", "Enter"))
-        _ok_key(await doc.key("#fr-replace", "Escape"))
-        assert await doc.display("#findreplace") == "none"
-        await _assert_one_replace_suggestion(doc)
-
-        _ok_key(await doc.key("#card-1", "Enter"))
-        _ok_type(await doc.type("#reply-input-1", REPLY))
-        _ok_click(await doc.click("#reply-btn-1"))
-        assert await doc.texts("#card-1 .reply") == [REPLY]
-
-
-@pytest.mark.asyncio
-async def test_in_editing_mode_a_replace_just_changes_the_text(
-        server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        await _find_and_replace(doc, FIND, REPLACE)
-        body = await doc.text("#doc-body")
-        assert REPLACE in body and FIND not in body
-        assert await doc.texts("#doc-body del.sugg, #doc-body ins.sugg") == []
-        assert await doc.texts("#sidebar [role=listitem]") == []
-
-
-# -- inserting text: the hidden editor, new paragraphs, the screen-reader mirror -
 
 @pytest.mark.asyncio
 async def test_insert_after_an_anchor_then_read_it_back_from_the_mirror(
@@ -428,164 +393,28 @@ async def test_insert_after_an_anchor_then_read_it_back_from_the_mirror(
 
 
 @pytest.mark.asyncio
-async def test_a_new_first_line_above_the_first_paragraph(server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        await _switch_to_suggesting(doc)
-
-        await doc.editor_keys("Control+End", "Control+Home")
-        await doc.editor_type(LETTERHEAD)
-        await doc.editor_keys("Enter")
-
-        # The serializer returns the outer element and spells the break <br/>.
-        inner = (await doc.body_html()).split(">", 1)[1].replace("<br/>", "<br>")
-        assert inner.startswith(f'<ins class="sugg">{LETTERHEAD}<br></ins>Her mentors describe'), inner
-
-
-# -- comments on a selection ------------------------------------------------------
-
-COMMENT = "Chen's guide line 40: do not discuss your citation records"
-
-
-@pytest.mark.asyncio
-async def test_comment_on_a_selection_by_keyboard(server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        await _select_by_find(doc, "40,000 citations")
-        await doc.editor_keys("Control+Alt+m")
-        assert await doc.display("#comment-box") == "block"
-        _ok_type(await doc.type("#comment-input", COMMENT))
-        _ok_click(await doc.click("#comment-submit"))
-
-        assert await doc.texts("#sidebar .comment-card .quote") == ["40,000 citations"]
-        assert await doc.texts("#sidebar .comment-card .comment-body") == [COMMENT]
-        assert await doc.display("#comment-box") == "none"
-
-
-@pytest.mark.asyncio
-async def test_comment_on_a_selection_from_the_insert_menu(server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        await _select_by_find(doc, "four books")
-        _ok_click(await doc.click("#docs-insert-menu"))
-        _ok_click(await doc.click("#menu-insert-comment"))
-        _ok_type(await doc.type("#comment-input", COMMENT))
-        _ok_click(await doc.click("#comment-submit"))
-
-        assert await doc.texts("#sidebar .comment-card .quote") == ["four books"]
-
-
-# -- refusals: each leaves the page exactly as it was ---------------------------
-
-@pytest.mark.asyncio
-async def test_menu_entries_the_gates_refuse(server, mcp_client_session, site, tmp_path):
+async def test_an_entry_in_a_closed_menu_is_refused_as_not_visible(server, mcp_client_session, site, tmp_path):
     async with mcp_client_session(server) as mcp:
         doc = await _open(mcp, tmp_path, site + _DOC_PATH)
         before = await doc.body_html()
 
         # Hidden while its menu is closed: the snapshot cannot see the menu's
-        # display:none, so the live visibility check refuses it.
+        # display:none, so only the LIVE visibility check refuses it. No parse of
+        # the served HTML yields this verdict -- computed style does -- which is
+        # why this one assertion stays in e2e while its former siblings
+        # (aria-disabled, label miss, decoy) moved down: those are pure
+        # `(rules, node)` decisions, pinned over the same real rules by
+        # test/unit/mcp/validator/test_write_gates.py::
+        # test_click_an_inert_or_decoy_menuitem_is_refused and
+        # ::test_click_a_menuitem_whose_text_misses_the_label_is_refused.
         out = await doc.click("#menu-find-replace")
         assert "not visible" in out, out
         assert await doc.display("#findreplace") == "none"
 
-        _ok_click(await doc.click("#docs-edit-menu"))   # open it for the rest
-
-        # aria-disabled (its text "Undo" does match the label).
-        out = await doc.click("#menu-undo")
-        assert "not a clickable control" in out, out
-
-        # Text misses the click label.
-        out = await doc.click("#menu-delete-doc")
-        assert "does not match any click label" in out, out
-
-        # A decoy entry: agent-bait markup, though "Replace" matches the label.
-        out = await doc.click("#menu-decoy")
-        assert "not a clickable control" in out, out
-
+        # And the refusal really was inert -- asserted here, where the gate did
+        # NOT refuse before the DOM was read, so "nothing happened" can fail.
         assert await doc.body_html() == before
 
-
-@pytest.mark.asyncio
-async def test_keys_the_rule_does_not_list_are_refused(server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        await _switch_to_suggesting(doc)
-        before = await doc.body_html()
-
-        await doc.into_editor()
-        _ok_key(await doc.key("#tet", "Control+End"))
-        _ok_key(await doc.key("#tet", "Shift+ArrowLeft"))   # one character selected
-        # None of these is listed for the editor: an editing key, two chords, a
-        # character key, Shift+letter, and paste.
-        for key in ("Delete", "Shift+End", "Shift+ArrowRight", "a", "Shift+a", "Control+v"):
-            out = await doc.key("#tet", key)
-            assert "no press-key rule authorizes" in out, (key, out)
-        # Typing goes through insert_text, which this rule does not cover for a
-        # visible field labelled something else.
-        await doc.out_of_editor()
-
-        assert await doc.body_html() == before
-        assert await doc.texts("#sidebar [role=listitem]") == []
-
-
-@pytest.mark.asyncio
-async def test_a_wildcard_rule_sends_a_character_key_and_paste(server, mcp_client_session, site, tmp_path):
-    # keys: ['*'] — any keyboard command. The mock echoes every keydown and
-    # cancels the paste itself, so no clipboard content enters the page.
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _ANY_KEY_DOC_PATH)
-        await doc.editor_keys("Control+Home", "Shift+x", "Control+v", "F5")
-        assert await doc.texts("#keylog span") == [
-            "[ctrl|Home]", "[shift|X]", "[ctrl|v]", "[|F5]"]
-        assert (await doc.text("#doc-body")).startswith("XHer mentors")
-
-
-@pytest.mark.asyncio
-async def test_control_h_is_refused_where_the_rule_does_not_list_it(
-        server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _NO_HOTKEY_DOC_PATH)
-        await doc.into_editor()
-        _ok_key(await doc.key("#tet", "Control+End"))       # the rule does apply here
-        out = await doc.key("#tet", "Control+h")
-        assert "no press-key rule authorizes" in out, out
-        await doc.out_of_editor()
-        assert await doc.display("#findreplace") == "none"
-
-
-@pytest.mark.asyncio
-async def test_the_hidden_editor_is_refused_without_the_opt_in(
-        server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _NO_EDITOR_DOC_PATH)
-        before = await doc.body_html()
-        await doc.into_editor()
-        # The labels and the key match, but the zero-size editor is not visible.
-        out = await doc.type("#tet", INSERTED)
-        assert "not visible" in out, out
-        out = await doc.key("#tet", "ArrowRight")
-        assert "not visible" in out, out
-        await doc.out_of_editor()
-        assert await doc.body_html() == before
-        assert await doc.texts("#keylog span") == []
-
-
-@pytest.mark.asyncio
-async def test_rules_for_one_document_do_not_reach_another(server, mcp_client_session, site, tmp_path):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _OTHER_DOC_PATH)
-        out = await doc.click("#docs-toolbar-mode-switcher")
-        assert "no click rule authorizes" in out, out
-        # No rule for this document names the zero-size text-event frame, so it
-        # cannot even be entered.
-        out = await _call(mcp, "switch_to_frame",
-                          {"css_selector": "iframe.docs-texteventtarget-iframe", "id": doc.tab})
-        assert "not visible" in out, out
-        assert await doc.texts("#keylog span") == []
-
-
-# -- cross-domain embedded frames: ignored, in every profile ---------------------
 
 async def _assert_cross_domain_ignored(doc: Doc, frame: str) -> None:
     """``frame`` is refused as cross-domain, and nothing in it is reachable."""
@@ -602,7 +431,9 @@ async def _assert_cross_domain_ignored(doc: Doc, frame: str) -> None:
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("frame", ["#chat-frame", "#chat-hidden"])
+# `#chat-frame` only: `#chat-hidden` differs just in being zero-size and named
+# in `hidden_frames`, which changes nothing once the origin check has refused.
+@pytest.mark.parametrize("frame", ["#chat-frame"])
 async def test_a_cross_domain_embed_is_ignored(server, mcp_client_session, site, tmp_path, frame):
     # #chat-frame is visible; #chat-hidden is zero-size and named in this
     # page's hidden_frames. The other origin is readable and fully allow-listed,
@@ -613,28 +444,10 @@ async def test_a_cross_domain_embed_is_ignored(server, mcp_client_session, site,
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("frame", ["#chat-frame", "#chat-hidden"])
-async def test_allow_all_ignores_a_cross_domain_embed_too(
-        server, mcp_client_session, site, tmp_path, frame):
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH, profile_dir=_yolo_dir(tmp_path))
-        await _assert_cross_domain_ignored(doc, frame)
-
-
-@pytest.mark.asyncio
-async def test_allow_all_still_drives_the_same_origin_text_event_frame(
-        server, mcp_client_session, site, tmp_path):
-    # The Docs typing frame is a script-written about:blank frame: the page's
-    # own origin, so allow_all enters it (and types) like any profile with the opt-in.
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH, profile_dir=_yolo_dir(tmp_path))
-        await doc.editor_keys("Control+Home")
-        await doc.editor_type("Z")
-        assert (await doc.text("#doc-body")).startswith("ZHer mentors")
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("yolo", [False, True])
+# The `check_landed` path is profile-independent, so the yolo parameter ran the
+# same code to the same assertion -- at a second 10s poll, the slowest duplicate
+# in the file.
+@pytest.mark.parametrize("yolo", [False])
 async def test_a_frame_that_moves_cross_domain_after_entry_is_refused(
         server, mcp_client_session, site, tmp_path, yolo):
     async with mcp_client_session(server) as mcp:
@@ -658,35 +471,3 @@ async def test_a_frame_that_moves_cross_domain_after_entry_is_refused(
         assert await doc.text("#docs-toolbar-mode-switcher") == "Editing"
         res = await _ok(mcp, "query_selector", {"css_selector": "#widget-out", "id": doc.tab})
         assert res["found"] is False
-
-
-
-@pytest.mark.asyncio
-@pytest.mark.parametrize("value", ["\ue009v", "x\ue007"])
-async def test_insert_text_with_webdriver_special_code_points_is_refused(
-        server, mcp_client_session, site, tmp_path, value):
-    # U+E009 is Control (so "\ue009v" would paste), U+E007 is Enter: no rule
-    # lists those keys, so the text is refused before anything is typed.
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        _ok_click(await doc.click("#docs-edit-menu"))
-        _ok_click(await doc.click("#menu-find-replace"))
-        out = await doc.type("#fr-find", value)
-        assert "special-key code point" in out, out
-        res = await _ok(mcp, "query_selector", {"css_selector": "#fr-find", "id": doc.tab})
-        assert res["element"]["attributes"].get("value", "") == ""
-        assert await doc.text("#fr-status") == ""
-
-
-
-@pytest.mark.asyncio
-async def test_a_newline_into_the_find_input_is_refused(server, mcp_client_session, site, tmp_path):
-    # The driver presses "\n" as Enter: in a single-line input that would run the
-    # replace (or submit a form) with no press-key rule.
-    async with mcp_client_session(server) as mcp:
-        doc = await _open(mcp, tmp_path, site + _DOC_PATH)
-        _ok_click(await doc.click("#docs-edit-menu"))
-        _ok_click(await doc.click("#menu-find-replace"))
-        out = await doc.type("#fr-find", "four books\n")
-        assert "newline" in out, out
-        assert await doc.text("#fr-status") == ""

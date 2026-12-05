@@ -284,6 +284,20 @@ def test_allow_all_may_enter_any_hidden_frame():
     assert hidden_frame_selectors(scratch, "https://any.test/page") == ("*",)
 
 
+def test_allow_all_does_not_relax_same_origin_frame_entry():
+    # allow_all opens every hidden frame (above) and every read, but the frame
+    # boundary is the browser's own: a cross-origin embed stays out of reach, so
+    # a scratch profile can't be talked into reading an ad or chat widget.
+    from browden.mcp.validator import BrowdenRuntimeConfiguration, frame_gate
+    scratch = BrowdenRuntimeConfiguration({"profiles": {"/p/scratch": {
+        "allow_all": True, "read": {"tranco": {"enabled": False}}}}}).access_rules_for("/p/scratch")
+    gate = frame_gate(scratch)
+    assert gate.check_landed("https://docs.example/doc/A",
+                             "https://docs.example/widget") is None   # same origin: entered
+    with pytest.raises(ValidationError, match="cross-origin"):
+        gate.check_landed("https://docs.example/doc/A", "https://chat.other.example/embed")
+
+
 def test_validate_url_refuses_a_hash_route_denied_by_a_match_on_url_rule():
     # End to end: validate_url already passed the query and fragment to the read
     # policy; the denylist veto inside it now sees them too.

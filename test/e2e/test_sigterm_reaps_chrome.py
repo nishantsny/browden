@@ -59,7 +59,11 @@ def _still_alive(procs: list[psutil.Process]) -> list[psutil.Process]:
     return alive
 
 
-@pytest.mark.parametrize("sig", [signal.SIGTERM, signal.SIGINT])
+# SIGTERM only. The SIGINT path unwinds through ordinary Python
+# KeyboardInterrupt semantics, which ``test/unit/mcp/test_sigterm_teardown.py::
+# test_sigint_is_left_to_python`` pins; the e2e copy cost a second full server
+# plus Chrome plus a 20s process-death poll to re-observe the same teardown.
+@pytest.mark.parametrize("sig", [signal.SIGTERM])
 async def test_signal_to_the_server_alone_reaps_its_chromes(tmp_path, sig):
     sys.path.insert(0, os.path.dirname(__file__))
     from mcp_harness import McpServerHarness

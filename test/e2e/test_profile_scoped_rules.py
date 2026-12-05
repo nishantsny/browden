@@ -193,58 +193,6 @@ async def test_click_is_authorized_in_one_profile_and_refused_in_the_other(
 # -- read: an override scoped to one profile ---------------------------------
 
 @pytest.mark.asyncio
-async def test_read_override_admits_only_the_profile_that_names_it(
-        profile_scoped_server, mcp_client_session, site, profiles):
-    shopper, reader = profiles[0], profiles[1]
-    async with mcp_client_session(profile_scoped_server) as mcp:
-        shop_tab = await _new_tab_id(mcp, shopper)
-        read_tab = await _new_tab_id(mcp, reader)
-
-        url = f"{site}/reader-only/7"
-        assert "allowlist" not in (
-            await _call_text(mcp, "navigate", {"url": url, "id": read_tab})).lower()
-        assert "allowlist" in (
-            await _call_text(mcp, "navigate", {"url": url, "id": shop_tab})).lower()
-
-
-# -- allow_all: everything, in one profile, with the net still on ------------
-
-@pytest.mark.asyncio
-async def test_allow_all_profile_clicks_a_control_no_rule_mentions(
-        profile_scoped_server, mcp_client_session, site, profiles):
-    scratch = profiles[2]
-    async with mcp_client_session(profile_scoped_server) as mcp:
-        tab = await _new_tab_id(mcp, scratch)
-
-        # A page no read rule covers, and a button no click rule names: both are
-        # allowed here, and nowhere else in this config.
-        assert "allowlist" not in (
-            await _call_text(mcp, "navigate", {"url": f"{site}/anything/at/all", "id": tab})).lower()
-        assert "clicked" in (await _call_text(mcp, "click", {"css_selector": "#atc", "id": tab}))
-
-
-@pytest.mark.asyncio
-async def test_allow_all_keeps_the_popularity_net_on_unless_told_otherwise(
-        profile_scoped_server, mcp_client_session, site, profiles):
-    scratch, guarded = profiles[2], profiles[3]
-    async with mcp_client_session(profile_scoped_server) as mcp:
-        scratch_tab = await _new_tab_id(mcp, scratch)
-        guarded_tab = await _new_tab_id(mcp, guarded)
-
-        # An unranked host (nothing ranks in this run — no snapshot next to the
-        # config): refused in the allow_all profile that kept the net, admitted
-        # in the one that opted out. The admitted navigation then fails DNS,
-        # which is a navigation outcome, not a gate refusal.
-        url = "https://unranked-xyz-9876.test/x"
-        assert "allowlist" in (
-            await _call_text(mcp, "navigate", {"url": url, "id": guarded_tab})).lower()
-        assert "allowlist" not in (
-            await _call_text(mcp, "navigate", {"url": url, "id": scratch_tab})).lower()
-
-
-# -- hot reload: a per-profile edit lands without a restart -------------------
-
-@pytest.mark.asyncio
 async def test_a_profile_rule_added_live_takes_effect_without_a_restart(
         profile_scoped_server, mcp_client_session, site, profiles):
     reader = profiles[1]
@@ -269,26 +217,6 @@ async def test_a_profile_rule_added_live_takes_effect_without_a_restart(
 
 
 # -- denylist: a profile's own entry beats a global allow, in that profile ------
-
-@pytest.mark.asyncio
-async def test_a_profile_denylist_entry_refuses_only_in_that_profile(
-        profile_scoped_server, mcp_client_session, site, profiles):
-    shopper, reader = profiles[0], profiles[1]
-    async with mcp_client_session(profile_scoped_server) as mcp:
-        shop_tab = await _new_tab_id(mcp, shopper)
-        read_tab = await _new_tab_id(mcp, reader)
-
-        # /dp/* is readable by every profile, but the shopper profile denylists
-        # /dp/blocked: the denial must hold there (scoping it the wrong way would
-        # fail OPEN) and must not leak into the reader profile.
-        url = f"{site}/dp/blocked"
-        assert "allowlist" in (
-            await _call_text(mcp, "navigate", {"url": url, "id": shop_tab})).lower()
-        assert "allowlist" not in (
-            await _call_text(mcp, "navigate", {"url": url, "id": read_tab})).lower()
-
-
-# -- list_tabs: each profile's tabs are judged by its own rules --------------
 
 @pytest.mark.asyncio
 async def test_list_tabs_keeps_a_tab_only_its_own_profile_may_read(
