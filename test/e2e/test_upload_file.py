@@ -20,6 +20,8 @@ real gate too, since what is under test is both halves of the opt-in: the gate
 admits the hidden input only through a ``hidden_input`` rule, and ChromeDriver
 then really does hand a non-displayed file input its file.
 """
+import asyncio
+import time
 import urllib.parse
 
 import pytest
@@ -249,3 +251,96 @@ async def test_a_second_upload_to_a_multiple_input_replaces_the_first(session, r
     await session.upload_file(selector, id=page["id"],
                               gate=_hidden_input_gate(receipt.parent, dinner, hidden_input=True))
     assert await _state(session, page["id"]) == "1:dinner.txt:DINNER-RECEIPT"
+
+
+# -- the bytes are browden's own copy, not the caller's file (issue #199) -------
+
+# A page that can be asked to re-read the input's file on demand, rather than only
+# in its `change` handler. The handler fires inside `send_keys`, i.e. during the
+# tool call, so a handler-only page cannot tell whether the file Chrome holds
+# outlives the call — which is the whole question below.
+REREAD_HTML = """<html><body>
+  <input type="file" id="bill_file_expense" name="Filedata"/>
+  <div id="state">none</div>
+  <script>
+    const input = document.getElementById('bill_file_expense');
+    const state = document.getElementById('state');
+    window.reread = () => {
+      state.textContent = 'reading';
+      const f = input.files[0];
+      const reader = new FileReader();
+      reader.onload = () => { state.textContent = f.name + ':' + reader.result; };
+      reader.onerror = () => { state.textContent = 'ERROR:' + reader.error.name; };
+      reader.readAsText(f);
+    };
+  </script>
+</body></html>"""
+
+REREAD_DATA_URL = "data:text/html," + urllib.parse.quote(REREAD_HTML)
+
+
+async def _reread(session, backend, tab_id, timeout=5.0):
+    """Ask the page to read the input's file again, and return what it got."""
+    backend._drv().execute_script("window.reread();")
+    deadline = time.monotonic() + timeout
+    while time.monotonic() < deadline:
+        state = await _state(session, tab_id)
+        if state not in ("reading", "none"):
+            return state
+        await asyncio.sleep(0.05)
+    return await _state(session, tab_id)
+
+
+@pytest.mark.asyncio
+async def test_the_browser_keeps_reading_after_the_original_file_is_deleted(
+        new_backend, tmp_path, receipt):
+    """Decisive: Chrome holds browden's staged copy, not the caller's file.
+
+    The gate captures the admitted file's contents and hands Chrome the copy, so
+    that the verdict covers the bytes actually transmitted — Chrome opens the name
+    it was given when the form is submitted, which is long after the gate ran.
+
+    Deleting the original after the upload is how that becomes observable from
+    outside: if Chrome still reads the file, it cannot be reading the original.
+    Before this change the page was handed the caller's path and this re-read
+    would fail with a NotFoundError.
+    """
+    backend = new_backend(tmp_path / "profile")
+    session = BrowserSessionManager(backend, namespace="e2e", start_reaper=False)
+    page = await _page(session, REREAD_DATA_URL)
+
+    gate = _real_gate(receipt.parent, receipt)
+    res = await session.upload_file("#bill_file_expense", id=page["id"], gate=gate)
+    assert res["uploaded"] is True
+    # The result names the caller's own file, not browden's staging directory.
+    assert res["file_path"] == str(receipt)
+
+    # It reads correctly while the original is still there...
+    assert await _reread(session, backend, page["id"]) == "lunch.txt:LUNCH-RECEIPT"
+
+    # ...and still does once the original is gone, because it was never what
+    # Chrome was holding.
+    receipt.unlink()
+    assert not receipt.exists()
+    assert await _reread(session, backend, page["id"]) == "lunch.txt:LUNCH-RECEIPT"
+
+
+@pytest.mark.asyncio
+async def test_rewriting_the_original_after_admission_does_not_change_what_was_sent(
+        new_backend, tmp_path, receipt):
+    """The racing-writer case, end to end: the gate's verdict covers these bytes.
+
+    A party who can write inside an allowed location used to be able to swap the
+    contents between the gate and Chrome's read. Now the swap lands on a file
+    nobody is going to open.
+    """
+    backend = new_backend(tmp_path / "profile")
+    session = BrowserSessionManager(backend, namespace="e2e", start_reaper=False)
+    page = await _page(session, REREAD_DATA_URL)
+
+    gate = _real_gate(receipt.parent, receipt)
+    await session.upload_file("#bill_file_expense", id=page["id"], gate=gate)
+
+    receipt.write_text("SWAPPED-AFTER-THE-GATE")
+
+    assert await _reread(session, backend, page["id"]) == "lunch.txt:LUNCH-RECEIPT"

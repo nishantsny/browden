@@ -153,9 +153,14 @@ class PageBackend:
     def press_key_target(self, ref, key, *, hidden=False):
         return self._act(("press_key", ref, key), {"pressed": True, "key": key})
 
-    def upload_file_target(self, ref, file_path, *, hidden=False):
-        action = ("upload", ref, file_path, hidden) if hidden else ("upload", ref, file_path)
-        return self._act(action, {"uploaded": True, "file_path": file_path})
+    def upload_file_target(self, ref, file_path, *, hidden=False, report_path=None):
+        # file_path is browden's staged copy (issue #199); report_path is the
+        # file the caller named. Recording the latter keeps these assertions
+        # about *which* file was uploaded rather than about an unpredictable
+        # temp name — the copy is pinned in test_write_gates.py.
+        named = report_path if report_path is not None else file_path
+        action = ("upload", ref, named, hidden) if hidden else ("upload", ref, named)
+        return self._act(action, {"uploaded": True, "file_path": named})
 
     def fetched(self):
         """URLs whose content was snapshotted, in order."""

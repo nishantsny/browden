@@ -7,6 +7,8 @@ still cover the same gates end-to-end; this file pins the composition unit.
 """
 import pytest
 
+from browden.mcp.validator import upload_staging
+
 from browden.mcp.validator import (
     DEFAULT_MAX_UPLOAD_BYTES,
     upload_file_gate,
@@ -555,9 +557,24 @@ def allowed(tmp_path):
     return (location,)
 
 
+def assert_staged_copy_of(staged, origin):
+    """``staged`` is browden's private copy of ``origin`` (issue #199).
+
+    The gate no longer hands the browser the caller's own file: it captures the
+    contents and hands over a copy, so the verdict covers the bytes Chrome reads
+    at form-submit time rather than a name it re-resolves then. What callers can
+    rely on is asserted here — same basename (the filename the page sees), same
+    bytes, and a path inside browden's own 0700 staging root, not the original.
+    """
+    assert staged != origin, "the caller's own file must not be what is sent"
+    assert staged.name == origin.name, "the page must still see the real filename"
+    assert staged.read_bytes() == origin.read_bytes()
+    assert staged.is_relative_to(upload_staging.staging_root())
+
+
 def test_a_file_under_an_allowed_location_passes(allowed, tmp_path):
-    resolved = validate_upload_path(allowed, str(tmp_path / "receipts" / "lunch.png"), max_upload_bytes=_CAP)
-    assert resolved == tmp_path / "receipts" / "lunch.png"
+    staged = validate_upload_path(allowed, str(tmp_path / "receipts" / "lunch.png"), max_upload_bytes=_CAP)
+    assert_staged_copy_of(staged, tmp_path / "receipts" / "lunch.png")
 
 
 def test_no_roots_configured_denies_everything(tmp_path):
@@ -658,7 +675,9 @@ def test_the_gate_carries_the_path_it_admitted(allowed):
     })
     gate = upload_file_gate(rules, str(allowed[0] / "lunch.png"))
     gate.check_page("https://anything.test/form")
-    assert gate.admitted.path == allowed[0] / "lunch.png"
+    assert_staged_copy_of(gate.admitted.path, allowed[0] / "lunch.png")
+    # ...and the caller's own path is still carried, for messages and the result.
+    assert gate.admitted.origin == allowed[0] / "lunch.png"
 
 
 def test_a_gate_that_refused_carries_no_path(allowed, tmp_path):
@@ -817,7 +836,7 @@ def test_a_file_between_the_old_25_mib_cap_and_a_configured_default_is_accepted(
     """The live case: a 72 MB video under a raised cap; the old hard-coded 25 MiB refused it."""
     rules = _cap_rules(allowed[0], max_upload_bytes=100 * MIB)
     video = _sparse(allowed[0] / "video.mp4", 72_000_000)
-    assert _run_upload_gate(rules, video).admitted.path == video
+    assert_staged_copy_of(_run_upload_gate(rules, video).admitted.path, video)
 
 
 def test_a_file_over_the_configured_default_is_refused_with_that_number(allowed):
@@ -829,7 +848,7 @@ def test_a_file_over_the_configured_default_is_refused_with_that_number(allowed)
 def test_a_rule_max_bytes_admits_a_file_between_the_default_and_its_cap(allowed):
     rules = _cap_rules(allowed[0], rule_max_bytes=100 * MIB)
     video = _sparse(allowed[0] / "video.mp4", 72_000_000)
-    assert _run_upload_gate(rules, video).admitted.path == video
+    assert_staged_copy_of(_run_upload_gate(rules, video).admitted.path, video)
 
 
 def test_a_file_over_the_rule_max_bytes_is_refused_naming_it(allowed):

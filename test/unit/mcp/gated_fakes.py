@@ -32,8 +32,11 @@ def gated_upload(*, url, elements, result):
     """A fake ``upload_file``: gates 1 and 2+, then records what the gate admitted.
 
     ``upload_file`` takes no path — the file travels on the gate — so this records
-    ``(css_selector, admitted path)``, which is exactly what ``GatedPage`` hands
-    the backend.
+    ``(css_selector, admitted origin)``: the file the caller named. The path
+    ``GatedPage`` actually hands the backend is browden's private copy of it
+    (issue #199), whose temp name no test can predict; what matters to these
+    tests is *which file* was admitted, which is what ``origin`` is. The copy
+    itself is pinned in test_write_gates.py and test_upload_staging.py.
     """
     found = {"total_count": len(elements), "elements": elements}
 
@@ -42,7 +45,7 @@ def gated_upload(*, url, elements, result):
             return tab_gone_envelope(id)
         gate.check_page(url)
         gate.check_element(url, css_selector, found)
-        method.performed.append((css_selector, str(gate.admitted.path)))
+        method.performed.append((css_selector, str(gate.admitted.origin)))
         return {**result, "id": id}
 
     method = AsyncMock(side_effect=upload)

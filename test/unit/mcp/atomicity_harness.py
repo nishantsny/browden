@@ -184,8 +184,9 @@ class OnePageBackend:
     def press_key_target(self, ref, key, *, hidden=False):
         return {"pressed": key, **self._act("press_key", ref)}
 
-    def upload_file_target(self, ref, file_path, *, hidden=False):
-        return {"uploaded": True, "file_path": file_path, **self._act("upload_file", ref)}
+    def upload_file_target(self, ref, file_path, *, hidden=False, report_path=None):
+        named = report_path if report_path is not None else file_path
+        return {"uploaded": True, "file_path": named, **self._act("upload_file", ref)}
 
 
 def make_session(backend, clock=time.monotonic):
