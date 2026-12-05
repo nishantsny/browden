@@ -7,6 +7,8 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.13.0] — 2026-12-05
+
 ### Changed
 - **`deploy.sh` cuts a release by default, and tells you what to do next.**
   Running it with no arguments used to redeploy and stop; it now works out the
@@ -1489,7 +1491,8 @@ Initial public release.
   service manager (systemd / launchd / Task Scheduler).
 - Apache-2.0.
 
-[Unreleased]: https://github.com/nishantsny/browden/compare/v1.12.0...HEAD
+[Unreleased]: https://github.com/nishantsny/browden/compare/v1.13.0...HEAD
+[1.13.0]: https://github.com/nishantsny/browden/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/nishantsny/browden/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/nishantsny/browden/compare/v1.10.0...v1.11.0
 [1.10.0]: https://github.com/nishantsny/browden/compare/v1.9.0...v1.10.0
