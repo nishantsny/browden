@@ -23,6 +23,20 @@ All notable changes to browden are documented here. The format follows
   to `aria-labelledby`. If you worked around this with a regex like
   `s ?uggesting\b.*`, the optional space can go.
 
+### Changed
+- **An incognito tab is opened in a window of its own.** `Target.createTarget`
+  was called without `newWindow`, so the off-the-record target was placed as a
+  tab in the ordinary window — and since Chrome's incognito styling belongs to
+  the *window*, not to the tab or the browser context, an isolated tab rendered
+  exactly like the credentialed tabs beside it. An operator watching the screen
+  could not tell which tabs were isolated, in either direction, and a human
+  driving the same Chrome by hand could type into the wrong one. The isolation
+  itself was never in question and is unchanged. Note that whether Chrome paints
+  such a window dark is **not** claimed here: it is a browser-UI decision about a
+  context created over DevTools, it is not observable from a headless run or
+  through the DOM, and the README now says plainly that `list_tabs`' `incognito`
+  field, not the window's appearance, is the answer to trust.
+
 ### Security
 - **An `<input>` with no `type` is no longer treated as a clickable button.**
   HTML's default for a type-less `<input>` is `text`, but
