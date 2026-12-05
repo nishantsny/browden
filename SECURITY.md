@@ -82,6 +82,25 @@ issues:
   a boundary. Making those files root-owned and read-only (see
   [Protecting browden's own files](README.md#protecting-browdens-own-files)) is
   the deployment's job, not browden's.
+- **A writer of an allowed upload location.** `allowed_upload_locations` decides
+  which files may leave the machine, and it does that by **path**. The checks
+  browden makes — the path resolves under a listed directory, to a regular file,
+  within the size cap — describe the filesystem at the moment of the check.
+  `send_keys` does not upload anything: it populates the file input's list, and
+  Chrome opens the name and reads the bytes later, when the form is submitted,
+  re-resolving it from scratch. So anything able to write inside an allowed
+  location can change what those bytes are, or point the name at a file outside
+  every allowed location, in between. The setting's premise is that you do not
+  have such a writer: list a narrow directory that you control and that the
+  agent, its shell and anything else on the host cannot write to — *"a directory
+  you drop receipts into, never `~` or `/`"* — and the question of who can swap
+  the file does not arise. List one the agent can write and you have already
+  handed it the choice of what gets uploaded; pinning the contents would not
+  take that back. Keeping the location genuinely controlled is the deployment's
+  job, the same way protecting browden's own config is.
+  (Not to be confused with the write-gate atomicity bug fixed in 1.4.0 /
+  GHSA-4mgj, which **was** in scope: there the attacker was the *page*, needing
+  no local access at all, and could defeat the very gate meant to constrain it.)
 - **You point it at your real Chrome profile.** Reusing your logged-in profile
   means the agent can read your logged-in pages — that's the documented
   trade-off, not a leak.
