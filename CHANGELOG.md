@@ -9,7 +9,8 @@ All notable changes to browden are documented here. The format follows
 
 ### Changed
 - **The e2e suite was reconciled against the unit suite: 210 collected cases
-  down to 101.** A five-way review found that ~42% of e2e cases were duplicates
+  down to 101, and 1346.57s (22:26) down to 752.44s (12:32)** — 594s saved
+  (-44%) on the same host under the same conditions. A five-way review found that ~42% of e2e cases were duplicates
   of unit tests or needed no browser at all — a gate decision is a pure function
   of `(rules, url, node)`, and much of the decision table was being re-run
   through real Chrome on every push. Coverage moved *down* a layer rather than

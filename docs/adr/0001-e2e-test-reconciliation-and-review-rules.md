@@ -121,8 +121,9 @@ printing the timing report so gradual drift stays visible.
 
 **Good.**
 
-- The suite collects **101 cases instead of 210**, with the runtime saving
-  recorded in `docs/measuring-e2e-runtime.md`.
+- The suite collects **101 cases instead of 210** and runs in **752.44s (12:32)
+  instead of 1346.57s (22:26)** — 594s saved, -44%, measured on the same host
+  under the same conditions and recorded in `docs/measuring-e2e-runtime.md`.
 - Eight files are gone and one was relocated — `test_fetch_tranco_pipeline.py`
   faked `urlopen` and never touched Chrome, a server or the network, so it was a
   unit test misfiled in `test/e2e/` and now lives in `test/unit/setup/`.

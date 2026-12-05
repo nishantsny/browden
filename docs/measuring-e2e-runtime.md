@@ -55,7 +55,10 @@ alongside it, and keep them identical between a before and an after.
 | Date | Commit / state | Host | Tests | Wall clock |
 | --- | --- | --- | --- | --- |
 | 2026-12-05 | `f239636` (before reconciliation) | deploy box, headless, idle | 210 | 1346.57s (22:26) |
-| 2026-12-05 | test reconciliation | deploy box, headless, idle | 101 | see the PR / the row below |
+| 2026-12-05 | test reconciliation (#230) | deploy box, headless, idle | 101 | 752.44s (12:32) |
+
+That is **594.13s saved (9m54s, -44.1%)** for 109 fewer cases, on the same host
+under the same conditions. Both runs were serial, headless and otherwise idle.
 
 Add a row when you change the suite's shape — delete a file, add a real-time
 wait, change a fixture's scope. A row without the host and the test count is not
