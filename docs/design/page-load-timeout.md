@@ -113,6 +113,42 @@ conclude the site cannot be automated.
    readable — because it usually is, and the next read applies the read gate
    anyway.
 
+## What the timeout leaves behind
+
+Measured, because every part of this was easy to guess wrong. A page with an
+`<img>` the server answers after 8 s, and a script that `fetch`es at t+6 s,
+against a 4 s bound:
+
+| | t+4 s (bound fires) | t+10 s | t+16 s |
+|---|---|---|---|
+| `slow-img` resource entry | `rs=0 re=4002` | `rs=0 re=4002` | `rs=0 re=4002` |
+| `img.naturalWidth` | 0 | 0 | 0 |
+| the script's `fetch('/ping')` | not yet | `rs=6020` → DOM updated | DOM updated |
+| `loadEventEnd` | 0 | 0 | 0 |
+| `readyState` | `complete` | `complete` | `complete` |
+
+Three facts follow, and they decide what an agent should do next:
+
+1. **The load does not continue. It is cancelled.** The image was aborted at
+   4002 ms — the bound — and although the server answered it at t+8 s, it is
+   still absent at t+16 s. Chromedriver's answer to an expired bound is
+   `Page.stopLoading`, so anything in flight is dead and is never retried.
+   **Waiting longer cannot complete it.**
+2. **The page itself is fully alive.** Its timers fire, its scripts run, and
+   requests they start *after* the abort succeed normally. The DOM, the JS
+   context and the tab are untouched — nothing is torn down, nothing is
+   navigated away, nothing is reset to `about:blank`.
+3. **`loadEventEnd` stays 0 for the life of that document.** The load event will
+   never fire for that navigation, so no amount of re-reading will make the page
+   look "finished".
+
+So "come back to it later" is sound for a page that fills itself in — a SPA
+fetching its own data after `DOMContentLoaded` will keep arriving, and a later
+read will see more than the first one did. It is useless for whatever was in
+flight when the bound expired; the only retry for that is a fresh `navigate`.
+The error message says both, because the right next action differs and the agent
+cannot tell which case it is in from a bare timeout.
+
 ## Alternatives considered
 
 **`pageLoadStrategy: eager`** (issue #180, PR #222 — rejected). Returning at
@@ -167,6 +203,11 @@ else. Bounding the wait fixes the duration without weakening the serialization.
   value (`"complete"`) is the trap worth pinning.
 - **Five entries, not all of them.** This goes in an error message. The server log
   has the full picture.
+- **A cancelled subresource is not recoverable in place.** Because the abort is
+  how the bound is enforced, a page that needed one more second gets its request
+  killed rather than paused. Raising the bound is the fix; there is no "resume".
+  This is the cost of bounding the wait at the driver, and it is why the bound is
+  configurable rather than hard-coded.
 
 ## Invariants for new tools
 

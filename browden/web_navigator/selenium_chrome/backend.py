@@ -852,15 +852,25 @@ class SeleniumChromeBackend(WebNavigatorBackend):
             # open. Describe rather than guess.
             detail = (f"the document and its load event both completed, but the "
                       f"navigation did not return (readyState {ready!r})")
-        outstanding = (" Still waiting on: " + ", ".join(pending) + "."
+        # Name what was outstanding AND that it is now dead: enforcing the bound
+        # means chromedriver aborts the load (Page.stopLoading), so those requests
+        # were cancelled and never resume. Saying only "still waiting on" would
+        # invite the caller to wait, which cannot work.
+        outstanding = (" Cancelled when the bound expired: " + ", ".join(pending) + "."
                        if pending else
                        " Nothing is identifiably outstanding, so the cause is not"
                        " a subresource browden can name.")
-        usable = (" The tab is left on the page, so a read may still work."
+        # The document and its scripts are untouched by the abort — timers still
+        # fire and fetches they start now still succeed — so a page that fills
+        # itself in will have more to read shortly. Measured; see the design doc.
+        usable = (" The tab is left on the page and its scripts keep running, so a"
+                  " read may still work, and a page that loads its own content will"
+                  " have more of it shortly."
                   if dom_end else "")
         return PageLoadTimeoutError(
             f"{action} {where!r} did not finish within {bound:g}s: {detail}.{outstanding}"
-            f"{usable} Raise infra.page_load_timeout_seconds to wait longer.",
+            f"{usable} Navigate again to retry what was cancelled, or raise "
+            f"infra.page_load_timeout_seconds to wait longer.",
             tab=tab, ready_state=ready, pending=pending)
 
     def _tabinfo(self, drv, *, selected: bool) -> TabInfo:

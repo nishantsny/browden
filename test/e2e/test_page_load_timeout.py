@@ -25,10 +25,20 @@ from browden.web_navigator.utils.network_utils import get_free_port
 # an image is load-event-only, so the document parses and DOMContentLoaded fires
 # while `load` waits on it. (A parser-blocking <script src> would stall parsing
 # too, which is a different failure.)
+# The deferred fetch fires AFTER the bound expires, so it proves the page's own
+# scripts survive the abort — which is what the error message promises, and what
+# makes "come back to it later" sound for a page that loads its own content.
 PAGE = b"""<!doctype html>
 <html><head><title>Quarterly report</title></head>
 <body><p id="ready">the document is parsed</p>
 <img src="/hang" alt="a pixel that never arrives">
+<div id="later">not yet</div>
+<script>
+  setTimeout(function () {
+    fetch('/ping').then(r => r.text())
+      .then(t => { document.getElementById('later').textContent = 'fetched:' + t; });
+  }, 7000);
+</script>
 </body></html>"""
 
 # The same page without the hanging tail, to show the bound leaves a normal
@@ -46,6 +56,14 @@ class _Handler(BaseHTTPRequestHandler):
             # Never answers inside the test's lifetime. The load event cannot
             # fire until this request completes, so the page stays "loading".
             time.sleep(HANG_SECONDS)
+            return
+        if self.path == "/ping":
+            pong = b"pong"
+            self.send_response(200)
+            self.send_header("Content-Type", "text/plain")
+            self.send_header("Content-Length", str(len(pong)))
+            self.end_headers()
+            self.wfile.write(pong)
             return
         body = PLAIN if self.path == "/plain" else PAGE
         self.send_response(200)
@@ -113,6 +131,19 @@ def test_a_page_whose_load_event_never_fires_is_cut_short(tmp_path, new_backend,
     snap = backend.page_snapshot()
     assert snap.url == hanging_site
     assert "the document is parsed" in snap.html
+
+    # ...and it says a page that loads its own content will have more shortly.
+    # The page's setTimeout fires at t+7s, well after the bound aborted the load,
+    # so this is the abort not having killed the document's scripts. Deadline is
+    # generous because the only failure mode worth catching is "never".
+    deadline = time.monotonic() + 20
+    while "fetched:pong" not in backend.page_snapshot().html:
+        assert time.monotonic() < deadline, "the page's scripts did not survive the abort"
+        time.sleep(0.5)
+
+    # The aborted request, by contrast, is gone for good: it is never retried,
+    # which is why the message says to navigate again rather than to wait.
+    assert "/hang" in str(exc.value)
 
 
 def test_a_page_that_loads_normally_is_untouched_by_the_bound(tmp_path, new_backend,

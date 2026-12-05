@@ -71,6 +71,12 @@ All notable changes to browden are documented here. The format follows
   landing is re-gated and the cached snapshot dropped on that path exactly as on a
   completed navigation, so a navigation that both timed out *and* redirected
   off-allowlist is still bounced to `about:blank` rather than merely reported.
+  Enforcing the bound *cancels* the load (`Page.stopLoading`), so what was in
+  flight is dead rather than paused: measured, a subresource the server answered
+  4 s later was still absent 12 s after the abort. The page itself is untouched —
+  its timers fire and its own fetches still succeed — so a page that loads its
+  own content will have more to read shortly, while anything cancelled needs a
+  fresh `navigate`. The error says both, because the right next step differs.
   The diagnosis is read from the navigation entry's `loadEventEnd` and from
   resource entries whose `responseStart` is 0, not from `document.readyState`:
   chromedriver answers an expired bound by aborting the load, and the abort

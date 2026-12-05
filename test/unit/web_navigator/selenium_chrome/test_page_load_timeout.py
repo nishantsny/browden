@@ -194,8 +194,25 @@ def test_the_message_says_the_load_event_had_not_fired():
     assert "did not finish within 30s" in message
     assert "load event had not fired" in message
     assert "Quarterly report" in message            # the title, as asked for
-    assert "https://cdn.example/pixel.gif" in message  # what is hanging
+    assert "https://cdn.example/pixel.gif" in message  # what was hanging
     assert "page_load_timeout_seconds" in message   # and the way out
+
+
+def test_the_message_does_not_invite_the_caller_to_just_wait():
+    """Enforcing the bound aborts the load, so the named requests never resume.
+
+    Measured: a subresource the server would have answered 4s later was still
+    absent 12s after the abort. A message that said only "still waiting on" would
+    suggest a retry that cannot work; it has to say the request was cancelled and
+    that navigating again is the way to retry it.
+    """
+    drv = FakeDriver(hang=True)
+    with pytest.raises(PageLoadTimeoutError) as exc:
+        _backend(drv, timeout=lambda: 30).navigate(PAGE)
+    message = str(exc.value)
+    assert "Cancelled when the bound expired" in message
+    assert "still waiting on" not in message.lower()
+    assert "Navigate again to retry" in message
 
 
 def test_a_complete_readystate_does_not_make_it_claim_the_page_loaded():
