@@ -165,3 +165,33 @@ def test_dry_run_with_a_release_mode_is_refused(args):
 def test_help_exits_zero_without_parsing_a_mode():
     rc, _ = parse("--help")
     assert rc == 0
+
+
+# -- the menu names the command you actually ran -----------------------------
+
+def _commands_help(invoked_as):
+    """Run the extracted ``commands_help`` as if invoked by that name."""
+    text = SCRIPT.read_text(encoding="utf-8")
+    body = re.search(r"^commands_help\(\) \{.*?^\}", text, re.MULTILINE | re.DOTALL)
+    assert body, "commands_help() not found in deploy.sh — renamed?"
+    script = f'set -u\nSELF="$(basename "$0")"\n{body.group(0)}\ncommands_help\n'
+    done = subprocess.run(["bash", "-c", script, invoked_as],
+                          capture_output=True, text=True, check=True)
+    return done.stdout
+
+
+@pytest.mark.parametrize("invoked_as, expected", [
+    ("./release_new_version.sh", "release_new_version.sh"),
+    ("/home/u/scripts/deploy.sh", "deploy.sh"),
+])
+def test_the_menu_names_the_command_as_invoked(invoked_as, expected):
+    """`deploy.sh` is only the installed symlink's name.
+
+    Hardcoding it printed examples for a command that does not exist when the
+    checked-in copy is run directly, which is how it is run from the repo.
+    """
+    out = _commands_help(invoked_as)
+    assert f"  {expected} " in out
+    assert "--dry-run" in out
+    if expected != "deploy.sh":
+        assert "deploy.sh" not in out

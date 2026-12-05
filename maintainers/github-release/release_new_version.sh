@@ -98,6 +98,11 @@ usage() {
 deploy.sh — cut browden releases. Cutting is the DEFAULT: run it with no
 arguments and it releases, after asking you once to confirm the version.
 
+  The file in the repo is maintainers/github-release/release_new_version.sh.
+  `deploy.sh` is the name of the installed symlink (~/scripts/deploy.sh) and is
+  how the examples below are written; running the checked-in copy directly works
+  exactly the same, and its own menu names it as you invoked it.
+
   ~/scripts/deploy.sh                      CUT the next MINOR release, end to end
   ~/scripts/deploy.sh --cut=v1.13.0        cut this exact version
   ~/scripts/deploy.sh -y                   cut, and skip the confirmation
@@ -193,6 +198,12 @@ GOTCHAS
     green deploy + e2e.
 USAGE
 }
+
+# How this run was actually invoked, for anything user-facing. The repo file is
+# release_new_version.sh and `deploy.sh` is only the installed symlink's name, so
+# a hardcoded "deploy.sh" prints a command that does not exist when someone runs
+# the checked-in copy directly.
+SELF="$(basename "$0")"
 
 # Split out the mode flags; everything else is passed through to pytest as e2e
 # args. CUTTING IS THE DEFAULT: no arguments means release. --dry-run is how you
@@ -326,12 +337,14 @@ prep_pr_state() {
 # The menu, printed at the start and the end of every run so the next step is
 # always on screen and never has to be remembered.
 commands_help() {
-    cat <<'MENU'
-  deploy.sh                     cut the next minor release (this is the default)
-  deploy.sh --cut=vX.Y.Z        cut an exact version, e.g. a patch
-  deploy.sh -y                  cut without the confirmation prompt
-  deploy.sh --status            read-only: where everything stands
-  deploy.sh --dry-run           deploy + e2e only; releases nothing
+    # Unquoted heredoc: $SELF is the name this was invoked as, so the examples are
+    # copy-pasteable whether that was ./release_new_version.sh or deploy.sh.
+    cat <<MENU
+  $SELF                     cut the next minor release (this is the default)
+  $SELF --cut=vX.Y.Z        cut an exact version, e.g. a patch
+  $SELF -y                  cut without the confirmation prompt
+  $SELF --status            read-only: where everything stands
+  $SELF --dry-run           deploy + e2e only; releases nothing
 MENU
 }
 
