@@ -437,6 +437,24 @@ def test_close_page_refocuses_a_survivor():
     assert drv.switch_to.window.call_args.args == ("h1",)
 
 
+def test_closing_an_already_gone_tab_reports_it_gone_even_as_the_only_handle():
+    """A vanished tab counts as closed, not as "the last tab".
+
+    The caller (``_close_in_hold``) drops its registry and cache entries on
+    TabNotFoundError and keeps them on any other error. So when a human closes
+    an off-list tab in Chrome mid-hold and one window survives, the last-tab
+    guard must not answer first: the tab is gone, and reporting it open leaves a
+    dead handle tracked and listed forever.
+    """
+    drv = _make_fake_driver(handles=("survivor",))
+    drv.switch_to.window.side_effect = NoSuchWindowException("no such window")
+    backend = _backend_with_driver(drv)
+
+    with pytest.raises(TabNotFoundError):
+        backend.close_tab("gone")
+    drv.close.assert_not_called()
+
+
 def test_close_page_last_tab_is_refused():
     drv = _make_fake_driver(handles=("only",))
     backend = _backend_with_driver(drv)

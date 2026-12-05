@@ -7,6 +7,16 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **Closing a tab that is already gone reports it gone, even when one window is
+  left.** `close_tab` asked "is this the last window?" before establishing that
+  the tab still existed, so a handle a human had just closed in Chrome came back
+  as the last-tab `ValueError` instead of `TabNotFoundError` when a single window
+  survived. The caller drops its registry and cache entries only on the latter,
+  so the dead handle stayed tracked and `list_tabs` went on reporting it. Until
+  the relaunch fix below, an untracked leaked window kept the count above one and
+  hid this.
+
 ### Security
 - **An `<input>` with no `type` is no longer treated as a clickable button.**
   HTML's default for a type-less `<input>` is `text`, but

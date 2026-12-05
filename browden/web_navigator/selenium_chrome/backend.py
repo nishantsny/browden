@@ -851,9 +851,17 @@ class SeleniumChromeBackend(WebNavigatorBackend):
 
     def close_tab(self, handle: str) -> None:
         drv = self._drv()
+        # Establish that this tab exists BEFORE judging whether it is the last
+        # one. A handle that is already gone — a human closed it in Chrome, or
+        # the page did — must report TabNotFoundError whatever the window count
+        # is, because the postcondition the caller wants already holds and it
+        # drops its bookkeeping on that error. Asking "is one window left?"
+        # first answers about a tab that is no longer there: with a single
+        # surviving window the caller got the last-tab ValueError instead, kept
+        # the dead handle tracked, and went on reporting it from list_tabs.
+        _switch(drv, handle)
         if len(drv.window_handles) == 1:
             raise ValueError("Cannot close the last tab")
-        _switch(drv, handle)
         drv.close()
         self._forget_frames(handle)  # the closed tab's frame focus
         self._frame_lost.discard(handle)
