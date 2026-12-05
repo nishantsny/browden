@@ -37,8 +37,10 @@ def new_backend():
 
     made = []
 
-    def make(profile_dir):
-        backend = SeleniumChromeBackend(profile_dir=str(profile_dir))
+    def make(profile_dir, **kwargs):
+        # kwargs reach the backend's constructor (e.g. page_load_strategy), so a
+        # test can pin a launch-time setting without building its own teardown.
+        backend = SeleniumChromeBackend(profile_dir=str(profile_dir), **kwargs)
         made.append(backend)
         return backend
 

@@ -373,6 +373,15 @@ def test_load_page_scoped_rules(tmp_path):
     ("infra:\n  software_webgl: 1\n", "must be a boolean"),
     ("infra:\n  software_webgl: \"yes\"\n", "must be a boolean"),
     ("infra:\n  software_wegbl: true\n", "unknown infra key"),
+    # page_load_strategy is a closed set, checked here rather than left to
+    # chromedriver — which would refuse it at session creation, on the first
+    # navigate after a relaunch, long after the edit.
+    ("infra:\n  page_load_strategy: quick\n", "must be one of normal, eager, none"),
+    ("infra:\n  page_load_strategy: EAGER\n", "must be one of normal, eager, none"),
+    ("infra:\n  page_load_strategy: true\n", "must be one of normal, eager, none"),
+    ("infra:\n  page_load_strategy: 1\n", "must be one of normal, eager, none"),
+    ("infra:\n  page_load_strategy: \"\"\n", "must be one of normal, eager, none"),
+    ("infra:\n  page_load_stratagy: eager\n", "unknown infra key"),
 ])
 def test_schema_violations_raise_config_error(tmp_path, content, match):
     f = tmp_path / "allowlist.yaml"

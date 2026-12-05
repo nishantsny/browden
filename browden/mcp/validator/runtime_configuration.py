@@ -31,6 +31,37 @@ DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE = True
 # for the whole process, not a per-profile key: a host either has a usable GPU or
 # it does not, which is a fact about the machine rather than about one profile.
 DEFAULT_SOFTWARE_WEBGL = False
+# How long `navigate` waits before returning (chromedriver's pageLoadStrategy,
+# applied in selenium_chrome/backend.py at session creation).
+#
+#   normal — the load event: every subresource has arrived. The default.
+#   eager  — DOMContentLoaded: the document is parsed, subresources may still
+#            be in flight.
+#   none   — the navigation has committed; there may be no document to read yet.
+#
+# The default stays `normal`, and the measurement in issue #180 is why. The
+# estimate that motivated `eager` compared the browser's own domInteractive and
+# loadEventEnd marks (1.15s vs 3.05s on one heavy site) — but chromedriver does
+# not return at those marks. Measured against the real backend, interleaving the
+# strategies so network drift cancels: `eager` saved 0.32s inside drv.get and
+# handed 0.23s of it straight back to _wait_for_title, because it returns before
+# the page has set its title. Net ~0.13s, inside run-to-run noise.
+#
+# That is not enough to buy the semantics change `eager` carries: a navigate that
+# returns while late scripts are still arriving shifts a readiness problem onto
+# the caller. browden absorbs some of it (navigate invalidates the soup cache and
+# every read takes a fresh snapshot) but not all — a read issued back-to-back
+# with the navigate, and the write path's target_snapshot gating, judge whatever
+# exists at that instant, so content that only appears after load would be
+# missing rather than merely stale.
+#
+# So this is a knob, not a new default: the case it exists for is a page whose
+# load event is held open by trackers that never finish, where the 0.13s figure
+# from one site says nothing. `none` is strictly worse for this project's gating
+# model (it returns before there is a document to judge) and is accepted only
+# for completeness.
+PAGE_LOAD_STRATEGIES = ("normal", "eager", "none")
+DEFAULT_PAGE_LOAD_STRATEGY = "normal"
 
 
 class BrowdenRuntimeConfiguration:
@@ -41,7 +72,8 @@ class BrowdenRuntimeConfiguration:
 
     * ``infra`` — ``max_browser_sessions`` / ``max_tabs_per_session`` /
       ``reap_interval_seconds`` / ``auto_restart_on_chrome_update`` /
-      ``software_webgl``. Process-wide resource caps, housekeeping and browser
+      ``software_webgl`` / ``page_load_strategy``. Process-wide resource caps,
+      housekeeping and browser
       launch settings, read by the session layer; they gate no access decision and belong to no single request.
     * everything else — ``denylist``, ``read``, and the write actions: the rules
       that decide whether a given request may act. They are parsed into a
@@ -88,6 +120,7 @@ class BrowdenRuntimeConfiguration:
         self.reap_interval_seconds = DEFAULT_REAP_INTERVAL_SECONDS
         self.auto_restart_on_chrome_update = DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE
         self.software_webgl = DEFAULT_SOFTWARE_WEBGL
+        self.page_load_strategy = DEFAULT_PAGE_LOAD_STRATEGY
         infra = sections.get("infra")
         if isinstance(infra, dict):
             self.max_browser_sessions = int(
@@ -100,6 +133,11 @@ class BrowdenRuntimeConfiguration:
                 infra.get("auto_restart_on_chrome_update", DEFAULT_AUTO_RESTART_ON_CHROME_UPDATE))
             self.software_webgl = bool(
                 infra.get("software_webgl", DEFAULT_SOFTWARE_WEBGL))
+            # Not coerced like the others: the schema has already refused
+            # anything outside PAGE_LOAD_STRATEGIES, and a str() of a bad value
+            # would reach chromedriver as an invalid capability instead.
+            self.page_load_strategy = infra.get(
+                "page_load_strategy", DEFAULT_PAGE_LOAD_STRATEGY)
         self._access_rules = BrowdenAccessRuleSet(sections, tranco_path)
         # Each profile's rules sit on top of the global set (base=), keyed by the
         # canonical profile path the session layer keys its Chrome sessions by.

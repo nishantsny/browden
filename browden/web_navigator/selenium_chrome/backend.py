@@ -188,6 +188,13 @@ TITLE_POLL_SECONDS = 0.05
 # profiles at once) plus a loaded host, give the DevTools endpoint generous
 # margin before declaring the launch failed.
 DEVTOOLS_WAIT_SECONDS = 60
+# The pageLoadStrategy a backend uses when no getter is supplied. Spelled here
+# rather than imported from the config layer (which web_navigator does not depend
+# on) for the same reason `self._software_webgl` starts `False`: this is the
+# backend's own fallback, and the configured value arrives from the server as a
+# getter. The set of legal values and why this one is the default live with the
+# config default, `runtime_configuration.DEFAULT_PAGE_LOAD_STRATEGY`.
+DEFAULT_PAGE_LOAD_STRATEGY = "normal"
 CHROME_BINARY_NAMES = (
     "google-chrome",
     "google-chrome-stable",
@@ -521,13 +528,25 @@ class SeleniumChromeBackend(WebNavigatorBackend):
     server's composite ``<profile>-<handle>`` id (see ``WebNavigatorBackend``).
     """
 
-    def __init__(self, profile_dir):
+    def __init__(self, profile_dir, page_load_strategy=None):
         # profile_dir is required and immutable: it binds this backend to one
         # Chrome --user-data-dir (the caller resolves the shared default path;
         # the backend never falls back to a module default). Exposed read-only
         # via get_profile_dir().
         if not profile_dir:
             raise ValueError("profile_dir is required")
+        # A getter, not a value, so an infra.page_load_strategy edit reaches the
+        # next browser session without the process restarting — the same reason
+        # the session layer takes reap_interval_seconds and software_webgl as
+        # getters. Read in _drv() at session creation, which is the only moment
+        # it can be applied: pageLoadStrategy is a capability of the chromedriver
+        # session, not a runtime setting, so sessions already open keep the
+        # strategy they were created with. Nothing is relaunched to converge it —
+        # closing a user's tabs to change a latency knob would cost more than the
+        # knob saves.
+        self._page_load_strategy = (
+            page_load_strategy if page_load_strategy is not None
+            else (lambda: DEFAULT_PAGE_LOAD_STRATEGY))
         self._driver = None
         self._chrome_proc = None
         self._profile_dir = Path(profile_dir).expanduser()
@@ -703,14 +722,21 @@ class SeleniumChromeBackend(WebNavigatorBackend):
         # a failed probe has already torn it down, so (re)launch a fresh one.
         if not self._session_alive(True):
             profile = self._profile_dir
+            strategy = self._page_load_strategy()
             logger.info(f"Starting new Chrome session "
-                        f"(profile={profile}, software_webgl={self._software_webgl})")
+                        f"(profile={profile}, software_webgl={self._software_webgl}, "
+                        f"page_load_strategy={strategy})")
             self._chrome_proc, port = _launch_chrome(profile, self._software_webgl)
             self._devtools_port = port
             # Attach to the Chrome we just launched instead of letting
             # chromedriver spawn its own (automation-flagged) instance.
             opts = ChromeOptions()
             opts.add_experimental_option("debuggerAddress", f"127.0.0.1:{port}")
+            # How long drv.get() blocks (issue #180). Set explicitly even for the
+            # default so the capability browden asked for is on the record in the
+            # session's own capabilities, rather than being whatever chromedriver
+            # version happens to default to.
+            opts.page_load_strategy = strategy
             try:
                 self._driver = webdriver.Chrome(options=opts)
                 # Chrome always comes up with one window and nobody is holding
