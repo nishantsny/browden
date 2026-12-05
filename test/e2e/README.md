@@ -43,7 +43,7 @@ Before adding or changing a test here, read
 `e2e-must-load-a-page`, `assert-refusals-positively`,
 `no-unconditional-sleeps` and `parametrize-near-twin-tests` all exist because of
 findings in this directory.
-[ADR 0001](../../docs/adr/0001-e2e-test-reconciliation-and-review-rules.md)
+[ADR](../../docs/e2e-test-reconciliation-and-review-rules.md)
 records why the suite is shaped this way;
 [`docs/measuring-e2e-runtime.md`](../../docs/measuring-e2e-runtime.md) is how to
 measure what it costs.
@@ -89,7 +89,7 @@ measure what it costs.
 ## Notes on duplication
 
 The suite was reconciled against the unit suite in
-[ADR 0001](../../docs/adr/0001-e2e-test-reconciliation-and-review-rules.md):
+[ADR](../../docs/e2e-test-reconciliation-and-review-rules.md):
 about 42% of cases were duplicates of unit tests or needed no browser. What
 remains of the deliberate overlap:
 

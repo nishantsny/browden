@@ -5,7 +5,7 @@ so its wall-clock is a cost everyone pays. This is how to measure it, so a claim
 about the runtime can be re-checked later rather than believed.
 
 It exists because the test-reconciliation change
-([ADR 0001](./adr/0001-e2e-test-reconciliation-and-review-rules.md)) claims a
+([ADR](./e2e-test-reconciliation-and-review-rules.md)) claims a
 specific saving. Without a written procedure, "the suite got faster" is not a
 checkable statement.
 

@@ -92,7 +92,7 @@ The e2e suite is minutes of real Chrome, and it gates every push. While
 iterating, run the files you touched. See
 [`docs/measuring-e2e-runtime.md`](./docs/measuring-e2e-runtime.md) before
 quoting a runtime figure, and
-[ADR 0001](./docs/adr/0001-e2e-test-reconciliation-and-review-rules.md) for why
+[ADR](./docs/e2e-test-reconciliation-and-review-rules.md) for why
 the suite is shaped the way it is.
 
 ## Worktree lifecycle
@@ -138,8 +138,11 @@ to in a tree that still exists.
 ## Documentation
 
 - A doc about this repo goes **in this repo**, not in a personal notes store.
-- Design docs live in [`docs/design/`](./docs/design/); architectural decisions
-  in [`docs/adr/`](./docs/adr/), numbered and dated.
+- Design and decision docs live in [`docs/`](./docs/), named for their subject
+  rather than numbered; the older ones sit in [`docs/design/`](./docs/design/).
+  A decision record and a design doc are the same artefact here — see
+  `docs/design/page-load-timeout.md`, which records a decision — so there is no
+  separate ADR directory to keep in step.
 - `test/e2e/README.md` and `test/unit/` docstrings are part of the contract —
   if you change what a suite guarantees, change the claim too. The README once
   promised every test was offline while one of them downloaded a file on every

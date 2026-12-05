@@ -22,7 +22,7 @@ All notable changes to browden are documented here. The format follows
   `test/unit/setup/`, since it fakes `urlopen` and never touched Chrome, a
   server or the network. No item on the "only real Chrome can establish this"
   keep-list was dropped. See
-  [ADR 0001](./docs/adr/0001-e2e-test-reconciliation-and-review-rules.md).
+  [ADR](./docs/e2e-test-reconciliation-and-review-rules.md).
 
 ### Fixed
 - **Five security-gate assertions could pass while the behaviour was broken.**
@@ -68,8 +68,8 @@ All notable changes to browden are documented here. The format follows
 - **`docs/measuring-e2e-runtime.md`** — how to measure the e2e suite's wall
   clock, the conditions a comparable figure requires, and a table of recorded
   measurements, so a claimed saving can be re-checked rather than believed.
-- **`docs/adr/`**, starting with ADR 0001 covering the review-rules setup and
-  the test reconciliation.
+- **`docs/e2e-test-reconciliation-and-review-rules.md`** — the decision record
+  for the review-rules setup and the test reconciliation.
 
 ### Changed
 - **`deploy.sh` cuts a release by default, and tells you what to do next.**

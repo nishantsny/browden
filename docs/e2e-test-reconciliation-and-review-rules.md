@@ -1,4 +1,4 @@
-# ADR 0001 — Reconcile the e2e suite against the unit suite, and write the review rules down
+# Reconcile the e2e suite against the unit suite, and write the review rules down
 
 - **Status:** accepted
 - **Date:** 2026-12-05
@@ -63,7 +63,7 @@ the page-load-abort timing fields.
 
 ### 2. Write the review rules down, in the repo
 
-Add [`review_rules/`](../../review_rules/README.md): one folder per rule, each
+Add [`review_rules/`](../review_rules/README.md): one folder per rule, each
 holding `rule.md` (the requirement and the concrete failure it prevents),
 `examples.md` (a good and a bad case from this repo) and `for.md` (the globs it
 applies to). Seven rules, each earned by a finding in this review:
@@ -83,7 +83,7 @@ diff with all of them in hand.
 
 ### 3. Record how the runtime is measured
 
-Add [`docs/measuring-e2e-runtime.md`](../measuring-e2e-runtime.md), with the
+Add [`docs/measuring-e2e-runtime.md`](./measuring-e2e-runtime.md), with the
 command, the conditions a comparable number requires, and a table of recorded
 measurements. It lives in this repo because it documents this repo's suite.
 
