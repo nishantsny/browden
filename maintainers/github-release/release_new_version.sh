@@ -95,21 +95,25 @@ die() { printf '\033[1;31mERROR: %s\033[0m\n' "$*" >&2; exit 1; }
 
 usage() {
     cat <<'USAGE'
-deploy.sh — deploy browden to the live service, and cut releases.
+deploy.sh — cut browden releases. Cutting is the DEFAULT: run it with no
+arguments and it releases, after asking you once to confirm the version.
 
-  ~/scripts/deploy.sh                      deploy origin/main + run the whole e2e
-  ~/scripts/deploy.sh test/e2e/test_tabs.py   deploy + run only these e2e tests
-  ~/scripts/deploy.sh --status             read-only: where everything stands
-  ~/scripts/deploy.sh --cut                cut the next MINOR release, end to end
+  ~/scripts/deploy.sh                      CUT the next MINOR release, end to end
   ~/scripts/deploy.sh --cut=v1.13.0        cut this exact version
+  ~/scripts/deploy.sh -y                   cut, and skip the confirmation
+  ~/scripts/deploy.sh --status             read-only: where everything stands
+  ~/scripts/deploy.sh --dry-run            deploy + e2e only. No PR, no tag.
+  ~/scripts/deploy.sh --dry-run test/e2e/test_tabs.py   ...only these e2e tests
   ~/scripts/deploy.sh --release=v1.13.0    low-level: deploy + tag NOW, no prep
 
-WHICH ONE DO I WANT?
-  --cut. It is resumable and it does the whole job: works out the version, opens
-  the CHANGELOG/version-bump PR, merges it when CI is green, then deploys, runs
-  the e2e and only then tags and publishes. Run it again after any interruption
-  and it picks up from wherever it got to — it works the phase out from git and
-  gh every time, so there is no state file to go stale and no "where was I".
+THE DEFAULT CUTS. THAT IS THE CHANGE.
+  Bare `deploy.sh` used to deploy and stop. It now cuts a release. It asks you
+  to confirm the version first, exactly once, and `-y` skips that. If stdin is
+  not a terminal and you did not pass `-y`, it REFUSES rather than releasing
+  unattended — so a cron or a pipe cannot publish by accident.
+
+  Want the old behaviour (redeploy + prove the e2e is green, release nothing)?
+  That is `--dry-run`.
 
   --release=<tag> skips the prep entirely and expects the version to be settled
   on main already. It is the escape hatch, not the normal path.
@@ -190,27 +194,58 @@ GOTCHAS
 USAGE
 }
 
-# Split out the mode flags; everything else is passed through to pytest as e2e args.
+# Split out the mode flags; everything else is passed through to pytest as e2e
+# args. CUTTING IS THE DEFAULT: no arguments means release. --dry-run is how you
+# ask for the old deploy-and-stop behaviour.
 RELEASE_TAG=""
 CUT_VERSION=""
-DO_CUT=0
+DO_CUT=1          # the default
+CUT_EXPLICIT=0    # did they actually TYPE --cut? needed for the conflict checks:
+                  # the modes below switch DO_CUT off, so comparing against it
+                  # would let `--cut --release=x` through depending on arg order.
 DO_STATUS=0
+DRY_RUN=0
+ASSUME_YES=0
 E2E_ARGS=()
 for arg in "$@"; do
     case "$arg" in
-        --release=*) RELEASE_TAG="${arg#--release=}" ;;
-        --cut)       DO_CUT=1 ;;
-        --cut=*)     DO_CUT=1; CUT_VERSION="${arg#--cut=}" ;;
-        --status)    DO_STATUS=1 ;;
+        --release=*) RELEASE_TAG="${arg#--release=}"; DO_CUT=0 ;;
+        --cut)       DO_CUT=1; CUT_EXPLICIT=1 ;;
+        --cut=*)     DO_CUT=1; CUT_EXPLICIT=1; CUT_VERSION="${arg#--cut=}" ;;
+        --status)    DO_STATUS=1; DO_CUT=0 ;;
+        --dry-run|-n) DRY_RUN=1; DO_CUT=0 ;;
+        --yes|-y|--no-prompt) ASSUME_YES=1 ;;
         --help|-h)   usage; exit 0 ;;
+        -*)          echo "ERROR: unknown option '$arg' (see --help)" >&2; exit 2 ;;
         *)           E2E_ARGS+=("$arg") ;;
     esac
 done
 [ "${#E2E_ARGS[@]}" -gt 0 ] || E2E_ARGS=(test/e2e)
 
-if [ -n "$RELEASE_TAG" ] && [ "$DO_CUT" = 1 ]; then
+if [ -n "$RELEASE_TAG" ] && [ "$CUT_EXPLICIT" = 1 ]; then
     echo "ERROR: --cut and --release are two ways to do the same thing; pick one." >&2
     echo "       --cut is the one you want unless you know why you don't." >&2
+    exit 2
+fi
+
+if [ "$DRY_RUN" = 1 ] && [ "$CUT_EXPLICIT" = 1 ]; then
+    echo "ERROR: --dry-run and --cut are opposites; pick one." >&2
+    echo "       --dry-run deploys and releases nothing. --cut releases." >&2
+    exit 2
+fi
+
+if [ "$DRY_RUN" = 1 ] && [ -n "$RELEASE_TAG" ]; then
+    echo "ERROR: --dry-run and --release are opposites; pick one." >&2
+    exit 2
+fi
+
+# Naming e2e tests means you are smoke-testing, not releasing. Refuse rather
+# than guess: `deploy.sh test/e2e/test_tabs.py` used to be a deploy, and now the
+# default is a release — silently publishing because someone passed a test path
+# would be the worst possible reading of it.
+if [ "${#E2E_ARGS[@]}" -gt 0 ] && [ "${E2E_ARGS[0]}" != "test/e2e" ] && [ "$DRY_RUN" != 1 ]; then
+    echo "ERROR: naming e2e tests only makes sense with --dry-run." >&2
+    echo "       Did you mean: $0 --dry-run ${E2E_ARGS[*]}" >&2
     exit 2
 fi
 
@@ -263,6 +298,100 @@ prep_branch_is_ours() {
     files="$(git -C "$SOURCE_DIR" diff --name-only "$base" "$sha" | sort | tr '\n' ' ')"
     [ "$files" = "CHANGELOG.md pyproject.toml uv.lock " ]
 }
+
+# The prep PR for <branch> as "<number> <state>", or nothing at all when there
+# is none. Its own function so it can be tested with `gh` stubbed — the bug it
+# exists to prevent shipped once already.
+#
+# `// empty` is the load-bearing part. On an empty list `.[0]` is null, and
+# interpolating null yields the literal string "null null" — which is neither
+# empty nor "null", so a caller testing for those treats a non-existent PR as one
+# numbered "null". That is exactly what happened on the first real --cut run: the
+# script went on to wait for #null's checks, `gh pr checks null` answered "no
+# pull requests found" (not its rc 8 for pending), and the run died reporting
+# that the prep PR's checks had failed, having created nothing.
+prep_pr_state() {
+    local branch="$1" raw num
+    raw="$(gh pr list --head "$branch" --state all -L 1 \
+             --json number,state --jq '.[0] // empty | "\(.number) \(.state)"' 2>/dev/null || true)"
+    num="${raw% *}"
+    # Never carry a non-numeric number forward, whatever shape a future gh or jq
+    # returns. "No PR" is recoverable; "a PR whose checks failed" stops a release.
+    case "$num" in
+        ''|*[!0-9]*) return 0 ;;
+    esac
+    printf '%s' "$raw"
+}
+
+# The menu, printed at the start and the end of every run so the next step is
+# always on screen and never has to be remembered.
+commands_help() {
+    cat <<'MENU'
+  deploy.sh                     cut the next minor release (this is the default)
+  deploy.sh --cut=vX.Y.Z        cut an exact version, e.g. a patch
+  deploy.sh -y                  cut without the confirmation prompt
+  deploy.sh --status            read-only: where everything stands
+  deploy.sh --dry-run           deploy + e2e only; releases nothing
+MENU
+}
+
+opening_banner() {
+    local mode="$1"
+    printf '\n==> %s\n\n' "$mode"
+    echo "Other ways to run this:"
+    commands_help
+    printf '\n'
+}
+
+# What happened, and what to do next. Called on every path that ends a run, so
+# the last thing on screen is always an instruction.
+final_report() {
+    local outcome="$1" nextstep="$2"
+    printf '\n========================================================\n'
+    printf '  %s\n' "$outcome"
+    printf '========================================================\n'
+    printf '  NEXT: %s\n\n' "$nextstep"
+    echo "  Commands:"
+    commands_help
+    printf '\n'
+}
+
+# Ask once, before anything is created or pushed. Refuses rather than proceeding
+# when there is no terminal to ask: an unattended run must not publish a release
+# just because nobody was there to say no.
+confirm_cut() {
+    local version="$1"
+    if [ "$ASSUME_YES" = 1 ]; then
+        log "Cutting $version (-y given, not asking)"
+        return 0
+    fi
+    if [ ! -t 0 ]; then
+        echo "ERROR: about to cut $version, but stdin is not a terminal so I cannot ask." >&2
+        echo "       Pass -y to confirm up front, or run it interactively." >&2
+        exit 2
+    fi
+    printf '\n'
+    printf '  About to cut and publish %s\n' "$version"
+    printf '    - open and merge the version-bump PR on origin/main\n'
+    printf '    - deploy it to %s and run the full e2e\n' "$SERVICE"
+    printf '    - tag %s and publish the GitHub release (not undoable)\n' "$version"
+    printf '\n'
+    printf '  Cut %s? [y/N] ' "$version"
+    local reply
+    read -r reply
+    case "$reply" in
+        y|Y|yes|YES) : ;;
+        *) echo "Nothing done."; exit 0 ;;
+    esac
+}
+
+if [ "$DO_CUT" = 1 ]; then
+    opening_banner "RELEASE: cutting ${CUT_VERSION:-the next minor version}"
+elif [ "$DRY_RUN" = 1 ]; then
+    opening_banner "DRY RUN: deploy + e2e only. Nothing will be released."
+elif [ -n "$RELEASE_TAG" ]; then
+    opening_banner "RELEASE (low level): deploy and tag $RELEASE_TAG, no prep PR"
+fi
 
 if [ "$DO_STATUS" = 1 ]; then
     git -C "$SOURCE_DIR" fetch --quiet origin main --tags
@@ -360,15 +489,16 @@ if [ "$DO_CUT" = 1 ]; then
         die "$CUT_VERSION is already tagged on origin — nothing to cut (bump the version, or remove the stale tag)"
     fi
 
+    confirm_cut "$CUT_VERSION"
+
     if version_is_on_main "$CUT_VERSION"; then
         log "$CUT_VERSION is already settled on origin/main (CHANGELOG + pyproject) — going straight to the deploy"
     else
-        prep_pr="$(gh pr list --head "$PREP_BRANCH" --state all -L 1 \
-                     --json number,state --jq '.[0] | "\(.number) \(.state)"' 2>/dev/null || true)"
+        prep_pr="$(prep_pr_state "$PREP_BRANCH")"
         prep_num="${prep_pr% *}"
         prep_state="${prep_pr#* }"
 
-        if [ -z "$prep_pr" ] || [ "$prep_pr" = "null" ]; then
+        if [ -z "$prep_pr" ]; then
             log "No prep PR for $PREP_BRANCH — creating the version bump"
             # A previous run can have pushed this branch and then died before the
             # PR existed (a `gh` failure, a lost connection, a ^C). Probe for it,
@@ -474,7 +604,9 @@ Opened by \`deploy.sh --cut\`. Merging this is the go-ahead: the same command th
                 [ "$(date +%s)" -lt "$deadline" ] || {
                     printf '%s\n' "$checks_out"
                     log "Checks still running on #$prep_num after ${CI_TIMEOUT}s — nothing is wrong."
-                    log "Re-run the same command to resume: $0 --cut=$CUT_VERSION"
+                    final_report \
+                        "NOT FINISHED — the prep PR's checks are still running (exit 75)" \
+                        "re-run the same command to resume: $0 --cut=$CUT_VERSION -y"
                     exit 75   # EX_TEMPFAIL: not finished, nothing broken
                 }
                 sleep 20
@@ -700,4 +832,18 @@ if [ -n "$RELEASE_TAG" ] && [ "$deploy_ok" = 1 ]; then
     stable_sha="$(git -C "$RELEASE_DIR" ls-remote origin refs/heads/stable | cut -f1)"
     rel_url="$(gh release view "$RELEASE_TAG" --json url --jq .url 2>/dev/null || echo '(release page)')"
     log "RELEASE OK — $RELEASE_TAG published; stable now $stable_sha; $rel_url"
+fi
+
+# ---- what happened, and what to do next -----------------------------------
+# The last thing on screen is always an instruction. Reached only on success:
+# every failure path goes through `die`, which says its own piece.
+if [ -n "$RELEASE_TAG" ] && [ "$deploy_ok" = 1 ]; then
+    final_report "RELEASED $RELEASE_TAG" \
+        "nothing — it is tagged, published and live. ${rel_url:-}"
+elif [ "$DRY_RUN" = 1 ]; then
+    final_report "DRY RUN OK — deployed $after and the e2e is green. Nothing released." \
+        "run 'deploy.sh' with no arguments to cut the release for real"
+else
+    final_report "DEPLOY OK — $SERVICE live at $after, e2e green. Nothing released." \
+        "run 'deploy.sh' with no arguments to cut a release"
 fi
