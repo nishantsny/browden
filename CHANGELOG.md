@@ -7,6 +7,19 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+- **`SECURITY.md` states the trust model `allowed_upload_locations` rests on.**
+  The setting decides which files may leave the machine by **path**, and
+  `send_keys` only populates the file input — Chrome opens the name and reads the
+  bytes later, at form submit. So a writer of an allowed location can change what
+  is sent, or aim the name outside every allowed location, after the check. That
+  was already noted in the README, but it is a precondition on the deployment,
+  not a detail of the setting, so it now appears in the out-of-scope list where
+  the trust boundary is described: list a narrow directory the agent and the host
+  cannot write to. Closes #199, which reported the race as a bug; it is a
+  limitation of the model, distinct from the write-gate atomicity bug fixed in
+  1.4.0 (GHSA-4mgj), where the attacker was the page and needed no local access.
+
 ### Fixed
 - **Closing a tab that is already gone reports it gone, even when one window is
   left.** `close_tab` asked "is this the last window?" before establishing that
