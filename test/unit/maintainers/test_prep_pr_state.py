@@ -163,3 +163,59 @@ def test_an_unauthenticated_gh_is_treated_as_no_pr(tmp_path):
 def test_anything_without_a_numeric_number_is_treated_as_no_pr(tmp_path, junk):
     """Whatever shape a future gh or jq returns, a non-number must not go forward."""
     assert run(tmp_path, stdout=junk) == ""
+
+
+# -- opening the PR: gh pr create has no --json ------------------------------
+
+def extracted_create():
+    body = re.search(r"^create_prep_pr\(\) \{.*?^\}",
+                     SCRIPT.read_text(encoding="utf-8"), re.MULTILINE | re.DOTALL)
+    assert body, "create_prep_pr() not found in deploy.sh — renamed?"
+    return body.group(0)
+
+
+def run_create(tmp_path, *, stdout="", returncode=0):
+    """Drive create_prep_pr against a stub `gh`; return (number, log output)."""
+    bindir = stub_gh(tmp_path, stdout=stdout, returncode=returncode)
+    wt = tmp_path / "prep"
+    wt.mkdir(exist_ok=True)
+    script = ("set -u\n"
+              'log() { echo "LOG: $*" >&2; }\n'
+              f'SELF="deploy.sh"\nPREP_WT="{wt}"\n'
+              f"{extracted_create()}\n"
+              'create_prep_pr "release/v1.13.0" "v1.13.0"\n')
+    env = {**os.environ, "PATH": f"{bindir}:{os.environ['PATH']}"}
+    done = subprocess.run(["bash", "-c", script], capture_output=True, text=True, env=env)
+    assert done.returncode == 0, done.stderr
+    return done.stdout.strip(), done.stderr
+
+
+def test_the_pr_number_comes_out_of_the_url_gh_prints(tmp_path):
+    """`gh pr create` has no --json: it prints the URL. Passing --json made it
+    fail with "unknown flag", and `2>/dev/null` hid that, so the run reported
+    only "could not find its PR" after pushing the branch."""
+    num, _ = run_create(tmp_path, stdout="https://github.com/nishantsny/browden/pull/228")
+    assert num == "228"
+
+
+def test_the_url_is_found_among_gh_s_other_chatter(tmp_path):
+    """gh prints remote hints and warnings around the URL."""
+    noisy = ("Warning: 1 uncommitted change\n"
+             "\nCreating pull request for release/v1.13.0 into main\n"
+             "\nhttps://github.com/nishantsny/browden/pull/228\n")
+    num, _ = run_create(tmp_path, stdout=noisy)
+    assert num == "228"
+
+
+def test_a_failing_gh_pr_create_yields_no_number_and_is_logged(tmp_path):
+    """The message must not be swallowed — hiding it is what made the real
+    failure unreadable."""
+    num, err = run_create(tmp_path, stdout="unknown flag: --json", returncode=1)
+    assert num == ""
+    assert "gh pr create failed" in err
+    assert "unknown flag" in err, "gh's own message has to reach the log"
+
+
+def test_output_with_no_pull_url_yields_no_number(tmp_path):
+    num, _ = run_create(tmp_path, stdout="https://github.com/nishantsny/browden/tree/x")
+    assert num == ""

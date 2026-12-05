@@ -27,6 +27,17 @@ All notable changes to browden are documented here. The format follows
   run directly.
 
 ### Fixed
+- **`--cut` pushed the prep branch and then failed to open its PR.**
+  `gh pr create` has no `--json` / `--jq` flag — it prints the new PR's URL — so
+  asking it for `--json number` failed with "unknown flag". `2>/dev/null` on that
+  call hid the message, the fallback `gh pr list` found nothing (no PR had been
+  created), and the run died with only *"opened the branch but could not find its
+  PR"*, leaving `release/vX.Y.Z` on origin with no PR. The number is now read out
+  of the URL `gh` prints, `gh`'s own output is logged when it fails instead of
+  being discarded, the fallback goes through the tested `prep_pr_state`, and the
+  error — if it still cannot find a PR — says how to recover. The
+  branch-pushed-without-a-PR state is itself recoverable on a re-run.
+
 - **`deploy.sh --cut` could not create a prep PR at all: it reported the checks
   of a PR called `#null` as failed.** `gh pr list --jq '.[0] | "\(.number) \(.state)"'`
   returns the literal string `"null null"` when no PR matches, because `.[0]` of

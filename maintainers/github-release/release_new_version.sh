@@ -334,6 +334,28 @@ prep_pr_state() {
     printf '%s' "$raw"
 }
 
+# Open the prep PR for <branch> and echo its number, or nothing.
+#
+# `gh pr create` has NO --json/--jq flag: it prints the new PR's URL on stdout,
+# so the number comes out of the URL. Passing --json made it fail with "unknown
+# flag", and because stderr was sent to /dev/null the run reported only "could
+# not find its PR" — having pushed the branch and created nothing. Both halves of
+# that were bugs: the wrong flag, and hiding the message that said so. gh's
+# output is now logged whenever it fails.
+create_prep_pr() {
+    local branch="$1" version="$2" out=""
+    local body
+    body="Cuts **$version**: version bump, lockfile, and the \`[Unreleased]\` section dated and closed off.
+
+Opened by \`$SELF\`. Merging this is the go-ahead: the same command then deploys, runs the full e2e and only on green tags $version and publishes the Release."
+    # Run from the prep worktree so gh resolves the repo without being told.
+    if ! out="$(cd "$PREP_WT" && gh pr create --base main --head "$branch" \
+                    --title "release: cut $version" --body "$body" 2>&1)"; then
+        log "gh pr create failed: $out"
+    fi
+    printf '%s\n' "$out" | sed -nE 's#.*/pull/([0-9]+).*#\1#p' | tail -1
+}
+
 # The menu, printed at the start and the end of every run so the next step is
 # always on screen and never has to be remembered.
 commands_help() {
@@ -582,15 +604,18 @@ if [ "$DO_CUT" = 1 ]; then
 refusing to touch it. Inspect it (git log origin/$PREP_BRANCH), then either open its PR by hand
 or delete it (git push origin --delete $PREP_BRANCH) and re-run."
             fi
-            prep_num="$(gh pr create --repo "$(gh repo view --json nameWithOwner --jq .nameWithOwner)" \
-                          --base main --head "$PREP_BRANCH" \
-                          --title "release: cut $CUT_VERSION" \
-                          --body "Cuts **$CUT_VERSION**: version bump, lockfile, and the \`[Unreleased]\` section dated and closed off.
-
-Opened by \`deploy.sh --cut\`. Merging this is the go-ahead: the same command then deploys, runs the full e2e and only on green tags $CUT_VERSION and publishes the Release." \
-                          --json number --jq .number 2>/dev/null)" \
-                || prep_num="$(gh pr list --head "$PREP_BRANCH" -L 1 --json number --jq '.[0].number')"
-            [ -n "$prep_num" ] || die "opened the branch but could not find its PR — check gh pr list"
+            prep_num="$(create_prep_pr "$PREP_BRANCH" "$CUT_VERSION")"
+            if [ -z "$prep_num" ]; then
+                # The create did not tell us a number. Ask, rather than assume it
+                # failed: the PR may well exist (this is how the branch-pushed-
+                # without-a-PR state arises, and prep_pr_state is the tested way
+                # to read it).
+                fallback="$(prep_pr_state "$PREP_BRANCH")"
+                prep_num="${fallback% *}"
+            fi
+            [ -n "$prep_num" ] || die "pushed $PREP_BRANCH but could not open or find its PR.
+Open it by hand against main, then re-run to resume — or delete the branch
+(git push origin --delete $PREP_BRANCH) and re-run to start the prep again."
             log "Prep PR #$prep_num opened for $CUT_VERSION"
             prep_state="OPEN"
         else
