@@ -35,6 +35,9 @@ _URL = f"https://{_HOST}/"
 _SNAPSHOT = ["anchor-xyz.com", _HOST]
 _ALLOWED_CFG = "read:\n  enabled: true\n  tranco: {enabled: true, top_n: 10}\n"
 _DISALLOWED_CFG = "read:\n  enabled: true\n  tranco: {enabled: true, top_n: 1}\n# tightened\n"
+# The interval the ``reload_mcp_server`` fixture tightens the config poller to,
+# so the whole three-phase cycle below costs ~1s instead of ~30s of real polls.
+_RELOAD_INTERVAL_S = 0.2
 
 
 def _reload_config_dir(tmp_path: Path) -> Path:
@@ -58,7 +61,7 @@ def reload_mcp_server(tmp_path, monkeypatch):
     from mcp_harness import McpServerHarness
 
     cfg = _reload_config_dir(tmp_path)
-    monkeypatch.setenv("BROWDEN_RELOAD_INTERVAL", "0.2")
+    monkeypatch.setenv("BROWDEN_RELOAD_INTERVAL", str(_RELOAD_INTERVAL_S))
     cache_dir = tmp_path / "cache"
     cache_dir.mkdir()
     harness = McpServerHarness(cache_dir, allowlist_path=cfg / "allowlist.yaml")
@@ -141,11 +144,19 @@ async def test_the_running_server_tracks_the_watched_file_in_both_directions(
             "the loosening edit was never picked up by the hot-reload poller"
 
         # 3. Corrupt the watched file: unparseable YAML. The poller must keep the
-        #    last-good policy rather than fall open or die. Waiting a handful of
-        #    0.2s intervals is enough for it to have re-stat'd and rejected the
-        #    file -- the old test slept 25s for this.
+        #    last-good policy rather than fall open or die.
+        #
+        #    This is the one wait here that is not a poll, because the claim is
+        #    an ABSENCE -- the policy must NOT change -- and there is no event to
+        #    poll for. review_rules/no-unconditional-sleeps bans sleeping out a
+        #    production interval and bans a sleep too short to be meaningful;
+        #    this is 10x the TIGHTENED 0.2s interval, so the poller has
+        #    provably re-stat'd and rejected the file several times over, and it
+        #    costs 2s rather than the 25s the deleted test slept. The step after
+        #    it is what makes this falsifiable: if the poller had died on the bad
+        #    file, the good save below would never land.
         allowlist_path.write_text("read: {enabled: true\n  broken: [")
-        await asyncio.sleep(2.0)
+        await asyncio.sleep(_RELOAD_INTERVAL_S * 10)
         assert await _reached_the_browser(mcp, _URL, handle), \
             "a broken save must leave the last-good policy in force"
         # And the poller is still alive: a good save after a bad one still lands.
