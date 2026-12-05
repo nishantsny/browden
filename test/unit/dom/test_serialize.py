@@ -16,7 +16,9 @@ def test_basic_fields_and_class_id_extraction():
     assert node["attributes"] == {"data-x": "42"}  # id/class not duplicated here
     assert "attributes_truncated" not in node
     assert node["child_count"] == 2  # element children only, not the bare text node
-    assert node["text"] == "a b plain"
+    # Inline boundaries add no space, which is what a browser renders here:
+    # "a", "b" and "plain" sit in one line of text with nothing between them.
+    assert node["text"] == "abplain"
     assert node["text_truncated"] is False
     assert node["html_length"] == len(str(tag))
     assert "html" not in node  # not included by default

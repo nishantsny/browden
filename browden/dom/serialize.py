@@ -7,6 +7,7 @@ attribute values are never echoed by default; we truncate, report the true
 length, and let the caller opt in to more (``include_html`` / ``max_html_bytes``).
 """
 from ._helpers import tag_class_list
+from .visible_text import visible_text
 
 ATTR_CAP = 256          # max chars per attribute value
 TEXT_CAP = 2000         # max chars of collapsed text
@@ -50,7 +51,7 @@ def _labelledby_text(tag) -> str:
     for rid in ids:
         target = root.find(id=str(rid))
         if target is not None:
-            parts.append(" ".join(target.get_text(separator=" ", strip=True).split()))
+            parts.append(visible_text(target))
     return " ".join(p for p in parts if p)
 
 
@@ -115,7 +116,7 @@ def _labeled_control_of(label):
 
 
 def _label_text(label) -> str:
-    return " ".join(label.get_text(separator=" ", strip=True).split())
+    return visible_text(label)
 
 
 def _field_label(tag) -> str:
@@ -229,7 +230,7 @@ def element_to_node(tag, *, include_html: bool = False,
             attributes_truncated.append(key)
         attributes[key] = s
 
-    full_text = " ".join(tag.get_text(separator=" ", strip=True).split())
+    full_text = visible_text(tag)
     text_length = len(full_text)
     text = full_text[:TEXT_CAP]
     text_truncated = text_length > TEXT_CAP
