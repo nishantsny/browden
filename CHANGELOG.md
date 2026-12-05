@@ -7,6 +7,22 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Fixed
+- **An element's `text` no longer splits a word at an inline element.** The
+  serializer joined *every* pair of text nodes with a space, whatever the
+  element boundary between them, so a word whose first letter sits in its own
+  span — Google Docs underlines a menu entry's mnemonic that way, giving
+  `<span><span>S</span>uggesting</span>` — came back as `"S uggesting"`. Browsers
+  add whitespace at block boundaries only, and `text` is what `click`'s `label`
+  regex is matched against, so an operator's regex written against what the
+  screen shows ("suggesting") refused the very control they had authorized; the
+  sample allowlist's documented "switch to Suggesting" workflow could not run on
+  a real Doc. Inline/phrasing boundaries now join with nothing and block
+  boundaries (and `<br>`) separate, which also makes the label gate judge the
+  text a human actually reads. The same reading now applies to `<label>` text and
+  to `aria-labelledby`. If you worked around this with a regex like
+  `s ?uggesting\b.*`, the optional space can go.
+
 ### Security
 - **An `<input>` with no `type` is no longer treated as a clickable button.**
   HTML's default for a type-less `<input>` is `text`, but

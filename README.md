@@ -241,6 +241,15 @@ top document: call `switch_to_frame` again.
 
 ### Reading the DOM
 
+`text` is the element's text as a human reads it on screen: text split by an
+inline element — `<span>`, `<b>`, `<a>`, `<u>` and the rest of HTML's phrasing
+content — is joined with nothing, so a word whose first letter sits in its own
+span (Google Docs underlines a menu entry's mnemonic that way) reads as one
+word. A block boundary (`<div>`, `<p>`, `<li>`, `<td>`, a heading, `<br>`)
+separates. Whitespace is then collapsed to single spaces. This is also the text
+a `click` rule's `label` regex is matched against, so a regex written against
+what the screen shows is what the gate judges.
+
 The four read tools return *serialized nodes*, and every one of them truncates:
 `text` is capped at **2000 chars** unconditionally — `limit` / `offset` paginate
 matched *elements*, never the content of one element — attribute values at 256
