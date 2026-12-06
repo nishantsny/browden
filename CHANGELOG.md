@@ -7,6 +7,8 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+## [1.14.0] — 2026-12-05
+
 ### Fixed
 - **`deploy.sh --cut` no longer reports a merge that worked as a failure.**
   Cutting v1.13.0 squashed and merged the prep PR, and then stopped with
@@ -1611,7 +1613,8 @@ Initial public release.
   service manager (systemd / launchd / Task Scheduler).
 - Apache-2.0.
 
-[Unreleased]: https://github.com/nishantsny/browden/compare/v1.13.0...HEAD
+[Unreleased]: https://github.com/nishantsny/browden/compare/v1.14.0...HEAD
+[1.14.0]: https://github.com/nishantsny/browden/compare/v1.13.0...v1.14.0
 [1.13.0]: https://github.com/nishantsny/browden/compare/v1.12.0...v1.13.0
 [1.12.0]: https://github.com/nishantsny/browden/compare/v1.11.0...v1.12.0
 [1.11.0]: https://github.com/nishantsny/browden/compare/v1.10.0...v1.11.0
