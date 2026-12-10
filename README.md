@@ -5,22 +5,19 @@
 [![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](https://www.python.org/downloads/)
 [![MCP server](https://img.shields.io/badge/MCP-server-1f6feb.svg)](https://modelcontextprotocol.io)
 
-**A local, cross-platform MCP shell that puts mechanical gates between an LLM agent and a
-real Chrome browser.**
+**A local, cross-platform MCP shell that puts mechanical guards on an agent accessing a live Chrome browser.**
 
-We all want our systems to be highly intelligent and to act in our best interests. But
-intelligence has always been a double-edged sword: the same capability that makes an agent
-useful makes it suggestible, and a web page it reads can do the suggesting. What such a system
-needs is not a smarter minder — it is a sandbox. A good one is:
+Agents are highly intelligent and we want them to act in our best interests. 
+But that same capability makes an agent susceptible to prompt injection as it crawls the web. 
 
+Browden solves that problem by encapsulating CDP around an authorization layer.
 - **mechanical** — it never relies on the intelligence it is containing;
 - **fine-grained** — it supports a myriad of controls, from read-only, through named write
   actions on named controls, to full write access inside a dedicated profile of its own;
 - **auditable** — every decision it makes leaves a trail, and the policy it enforces is one
   file you can read, diff and review before the agent ever runs.
 
-browden is that sandbox. It lets you turn an agent loose — on your own logged-in Chrome, or in
-a scratch profile — while every action it takes stays behind an extensible, default-deny gate.
+This lets you turn an agent loose, on your own logged-in Chrome, with every action gated behind an extensible, default-deny rules.
 
 _Short demo video: https://youtu.be/q-W3Z9nlj58_
 
