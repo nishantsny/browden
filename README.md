@@ -219,8 +219,8 @@ An incognito tab is asked for in a window of its own, so it does not sit indisti
 | `switch_to_frame` | Focus a tab on the `<iframe>` matched by a CSS selector, so the DOM-read tools and `screenshot` see the frame's contents instead of the top page. **Same-origin frames only** (the exact origin: scheme, host and port): the frame's `src` must be readable before the switch, and the landed document must be readable **and** same-origin with the top page after it, or the focus goes back to where it was. A frame the page wrote itself (`srcdoc`, or an `about:blank` frame filled in by script) is judged by the page that wrote it. **Cross-origin (cross-domain) embedded frames are never entered**, visible or hidden, in every profile including `allow_all`: the refusal says "cross-domain frame ignored". The boundary is the exact origin, not the registrable domain, so a frame from another `*.google.com` host inside `docs.google.com` is ignored too. A hidden or zero-size iframe (a common injection vector) is entered only when a `write-text` or `press-key` rule for the page it sits in names it in `hidden_frames` (CSS selectors matched against the iframe element, e.g. Google Docs' `iframe.docs-texteventtarget-iframe`); `allow_all` may enter any same-origin hidden frame. |
 | `switch_to_parent_frame` | Move a tab's focus up one frame level. The landed frame is checked again (readable and same-origin), since it may have navigated while focus was deeper; if it fails, the tab goes back to its top document. |
 | `switch_to_default_content` | Return a tab's focus to its top document, checking that the top page is still readable. |
-| `click` | **A write action, off by default** — click a control (a `<button>`, `<a>`, `<input type=submit|button>`, `role="button"`, or an ARIA widget entry: `role` `menuitem` / `menuitemradio` / `menuitemcheckbox` / `option` / `tab` / `treeitem`) on a host listed in the `click` allowlist; each host declares a **required** `label` regex the control's visible text must fully match (`.*` to allow any). The click is a real pointer sequence, so menus that act on mousedown/mouseup (Google Docs, Closure) work. No host is listed out of the box. |
-| `press_key` | **A write action, off by default** — focus a focusable control (natively focusable, `tabindex`, or a `contenteditable`) and press one key or chord (`Enter`, `Shift+ArrowRight`, `Control+Alt+m`, `F5`, `a`, …) — only one the matching `press-key` rule lists in `keys`, or any if it lists `'*'`. There is no built-in list of refused keys: a listed character key types text (bypassing `write-text`'s label gate) and a listed `Control+v` pastes this machine's clipboard. An `allow_all` profile may send every key. No host is listed out of the box. |
+| `click` | **A write action, off by default** — click a control (a `<button>`, `<a>`, `<input type=submit|button>`, `role="button"`, or an ARIA widget entry: `role` `menuitem` / `menuitemradio` / `menuitemcheckbox` / `option` / `tab` / `treeitem`) on a host listed in the `click` allowlist; each host declares a **required** `label` regex the control's visible text must fully match (`.*` to allow any). The click is a real pointer sequence, so menus that act on mousedown/mouseup (Google Docs, Closure) work. A refusal as "not a clickable control" is structural, not a missing rule: see [When a write is refused as not a clickable or focusable control](#when-a-write-is-refused-as-not-a-clickable-or-focusable-control). No host is listed out of the box. |
+| `press_key` | **A write action, off by default** — focus a focusable control (natively focusable, `tabindex`, or a `contenteditable`) and press one key or chord (`Enter`, `Shift+ArrowRight`, `Control+Alt+m`, `F5`, `a`, …) — only one the matching `press-key` rule lists in `keys`, or any if it lists `'*'`. There is no built-in list of refused keys: a listed character key types text (bypassing `write-text`'s label gate) and a listed `Control+v` pastes this machine's clipboard. An `allow_all` profile may send every key. A refusal as "not a focusable control" is structural, not a missing rule: see [When a write is refused as not a clickable or focusable control](#when-a-write-is-refused-as-not-a-clickable-or-focusable-control). No host is listed out of the box. |
 | `insert_text` | **A write action, off by default** — type text into a single visible, non-readonly text field (`<textarea>`, a text `<input>`, or a `contenteditable`) on a host listed in the separate `write-text` allowlist section; the field's visible label (placeholder / aria-label / associated `<label>`) must fully match that host's **required** `label` regex. A rule with `hidden_editor: true` also admits a hidden or zero-size `contenteditable` (an editor's text-event target, e.g. Google Docs'), typed into at the editor's caret. |
 | `upload_file` | **A write action, off by default** — attach a local file to a single visible, non-readonly `<input type=file>` on a host listed in the separate `upload-file` allowlist section (a hidden one, as most sites use behind their own picker button, only when its rule sets `hidden_input: true` and names it, by `id`/`name` in `field_ids` or, for an input with neither, by its exact `accept` attribute in `accept`). Additionally gated by `allowed_upload_locations`: the file must resolve to a regular file under a directory you listed, so an upload can never become an arbitrary local-file read. The file must also fit the size cap: the largest cap among the rules admitting the control (a rule's `max_bytes`, else the top-level `max_upload_bytes` (**1 MiB by default**, down from the fixed 25 MiB of earlier releases)). No host and no root are listed out of the box. |
 
@@ -505,6 +505,101 @@ a substitute for — the third:
 
 
 To refresh the Tranco snapshot, use `python3 setup/fetch_tranco.py` and restart the MCP server.
+
+### When a write is refused as not a clickable or focusable control
+
+Past the host check, `click` and `press_key` can refuse a target at two different
+gates (numbered as in `browden/mcp/validator/write_gates.py`), and only one of them is
+the allowlist's to fix:
+
+- **No rule names it (Gate 3).** `no press-key rule authorizes key 'Enter' on this
+  control for host/path` or `control text does not match any click label configured
+  for host/path`. The element is fine; add or widen a rule.
+- **The element itself fails the integrity check (Gate 2).** `selected element is not
+  a clickable control (or is a hidden/disabled/decoy element)` or `selected element is
+  not a focusable control (or is a hidden/disabled/decoy element)`. **No allowlist
+  rule waives this.** A rule's `path`, `label` and `keys` are consulted only after the
+  element has passed, so adding a rule for the page changes nothing. This is the
+  mistake to avoid: the text reads like a missing permission, and it is not one. (The
+  message does not say *which* property failed; the lists below are the checks.)
+
+Gate 2 judges the element and the page's own markup, never intent. For `click` the
+element must be a `<button>`, `<a>`, `<input type=submit|button>`, a `role` in
+`button` / `menuitem` / `menuitemradio` / `menuitemcheckbox` / `option` / `tab` /
+`treeitem`, or a `<label>` bound to a radio/checkbox. For `press_key` it must be natively focusable (`<input>`, `<button>`,
+`<select>`, `<textarea>`, an `<a>` with `href`), a `contenteditable`, or carry a
+`tabindex` (any value, `-1` included). **A `role` does not make an element
+focusable**: a `<div role="option">` or `<div role="menuitem">` with no `tabindex` is
+refused by `press_key` however it is allowlisted. For both, `aria-hidden`, `hidden`,
+`disabled` / `aria-disabled`, inline `display:none` and agent-targeted decoy markup
+refuse, and so does a target that is not actually displayed when the action runs,
+as the rows of a closed listbox usually are not. An `allow_all` profile keeps all of
+it. The one rule flag that touches Gate 2 is `hidden_editor: true` (which `allow_all`
+carries): it excuses the *visibility* check for a hidden `contenteditable` editing host
+(Google Docs, above), and never makes a non-focusable element focusable.
+
+**Driving an ARIA composite widget (combobox, listbox, menu, tab strip, tree, grid).**
+These widgets keep keyboard focus on one *owning* control and move a pointer over the
+entries, `aria-activedescendant`, instead of focusing each of them. The entries are
+therefore exactly what Gate 2 refuses for `press_key`, and the owner is exactly what it
+accepts. A review-rating filter on a product page (Yotpo, observed on huckberry.com)
+is the worked case:
+
+```html
+<div role="combobox" tabindex="0" aria-haspopup="listbox" aria-expanded="false"
+     aria-controls="dropdown-…" aria-activedescendant="…-option-5">…</div>
+<!-- in the listbox it owns: -->
+<div role="option" aria-label="Filter reviews by 1 star">…</div>   <!-- no tabindex -->
+```
+
+`press_key` on the `role="option"` row is refused; `press_key` on the `role="combobox"`
+is accepted, and so is the whole selection, driven from the owner:
+
+1. `press_key` `Enter` on the combobox to expand it. Read it back and check
+   `aria-expanded` is now `"true"`; if it is not, nothing opened, and further keys
+   would be sent into a closed widget.
+2. `press_key` `ArrowDown` / `ArrowUp` to move `aria-activedescendant` onto the option
+   you want, re-reading the attribute after each press rather than counting presses.
+   Many listboxes wrap, so `ArrowUp` from the top lands on the **last** option, which
+   is often the cheapest way to reach it.
+3. `press_key` `Enter` to commit the highlighted option.
+4. `invalidate_dom_cache`, then read the widget again. A write drops the snapshot,
+   but a widget like this re-renders in place and not necessarily before the next
+   read (see [Reading the DOM](#reading-the-dom)), so a read taken right after the
+   commit can still show the old list, and a selector that matched a child of the
+   old list may no longer match anything. Re-select from the fresh read.
+
+Each press is its own Gate 3 decision, against the **combobox** and the key, so the
+rule must list all three keys, and its `label` is matched against the owner, not the
+option. The owner's own text usually shows the current selection and so changes at
+step 3; match a stable `aria-label`, or use `'.*'`:
+
+```yaml
+press-key:
+  www.example.com:
+    - path: ['^/products/.*']
+      label: 'COMBOBOX_LABEL_REGEX'      # the combobox's label, not an option's
+      keys: ['Enter', 'ArrowUp', 'ArrowDown']
+```
+
+Because the gate sees the combobox and never the option the arrows land on, a rule
+like this lets the agent commit *any* option of that widget; it cannot name one. That is
+a decision about the widget, so make it knowingly. Nothing here widens authority:
+Gate 2 still refuses the options, and each press on the owner is a fresh Gate 3
+evaluation.
+
+`click` is the other route, and it is gated differently: Gate 2 does accept
+`role="option"`, so while the rows are displayed a `click` rule whose `label` fully
+matches a row's text or `aria-label` can authorize one, and that rule *can* name which
+options are allowed. Rows inside a closed (undisplayed) listbox are refused, so expand
+it first (step 1). Whether a given widget answers a pointer click on its rows, rather
+than only keys, is the page's business.
+
+The same shape turns up wherever the visible affordance is itself neither a control
+`click` accepts nor focusable. Opening a result leg on Google Flights is `press_key`
+`Enter` on the focusable overlay, because `role="link"` is not a control `click`
+accepts either. When a write is refused at Gate 2, look for the focusable element that
+owns, or sits over, the thing you wanted, and drive that.
 
 ### Scoping rules to a profile
 
