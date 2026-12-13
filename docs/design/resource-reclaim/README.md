@@ -8,7 +8,7 @@ nothing leaks when a tree goes away. The perf benchmark checks its own teardown,
 so a residual it reports is a real leak and not a session it failed to close.
 
 **Status:** planned; development later.
-**Tracking issue:** TBD. It replaces #233, #234, #235 and #236, which close in
+**Tracking issue:** [#238](https://github.com/nishantsny/browden/issues/238). It replaces #233, #234, #235 and #236, which close in
 its favour.
 
 ## Decisions (owner, 2026-12-12)
