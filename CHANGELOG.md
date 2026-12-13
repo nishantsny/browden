@@ -7,6 +7,28 @@ All notable changes to browden are documented here. The format follows
 
 ## [Unreleased]
 
+### Documentation
+- **The README says that "not a clickable / focusable control" is not an allowlist
+  problem, and how to drive an ARIA widget instead.** A refusal from `click` or
+  `press_key` that reads `selected element is not a focusable control (or is a
+  hidden/disabled/decoy element)` reads like a missing permission, and both a
+  human and an agent took it for one and reached for an allowlist rule. No rule
+  waives it: that check (`is_clickable_control` / `is_focusable_control`) is
+  structural, and a rule's `path`, `label` and `keys` only come into play once
+  the element has passed it. A new README section, linked from the `click` and
+  `press_key` rows of the tool table, tells the two refusals apart and lists
+  what the integrity check requires. For ARIA composite widgets it records the
+  working pattern: the option rows (`<div role="option">`, no `tabindex`) can
+  never be focused, but the control that owns them (`<div role="combobox"
+  tabindex="0">`) can, so `press_key` `Enter` expands it, `ArrowUp` / `ArrowDown`
+  move `aria-activedescendant` onto the wanted option, `Enter` commits, and
+  `invalidate_dom_cache` precedes the next read because the widget re-renders in
+  place. It also states what that costs: the gate sees the combobox, not the
+  option the arrows land on, so a rule cannot name which option may be chosen.
+  This is documentation only; part of #240. Making the refusal message itself say
+  which property failed, and name the focusable owner, is a code change and is
+  not made here, so #240 stays open for it.
+
 ## [1.14.0] — 2026-12-05
 
 ### Fixed
